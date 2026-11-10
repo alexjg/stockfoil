@@ -22,8 +22,23 @@ pub(crate) enum Readiness {
     Ready { undelivered: bool },
 }
 
+/// A verified hash authenticates the incoming metadata, not a conflicting local
+/// draft at that hash. Check every existing member before binding or mutation.
+fn check_existing_members(history: &History, verified: &Verified) -> Result<(), Error> {
+    for (member, hash) in verified.hashes.iter().enumerate() {
+        if let Some(stored) = history.lookup(hash)
+            && (stored.author != verified.meta.members[member].author
+                || !history.parents(hash).unwrap().eq(verified.parents(member)))
+        {
+            return Err(Error::InvalidItem("conflicting existing commit metadata"));
+        }
+    }
+    Ok(())
+}
+
 /// Check dependencies and canonical fragment placement. Does not mutate.
 pub(crate) fn readiness(history: &History, verified: &Verified) -> Result<Readiness, Error> {
+    check_existing_members(history, verified)?;
     if let Some(missing) = verified
         .dependencies()
         .into_iter()
@@ -88,12 +103,14 @@ fn check_placement(
 }
 
 /// Atomically deliver and admit a ready bundle. `payloads` holds one ID per
-/// member (only consulted for members not already delivered).
+/// member (only consulted for members not already delivered). Recheck existing
+/// metadata because a host may have delivered new drafts while binding.
 pub(crate) fn publish_verified(
     history: &mut History,
     verified: &Verified,
     payloads: &[PayloadId],
-) -> Receipt {
+) -> Result<Receipt, Error> {
+    check_existing_members(history, verified)?;
     let mut members = Vec::with_capacity(verified.hashes.len());
     let mut indices = Vec::with_capacity(verified.hashes.len());
     for (i, &hash) in verified.hashes.iter().enumerate() {
@@ -133,9 +150,9 @@ pub(crate) fn publish_verified(
     super::admit::add_certificate(history, verified.meta.id.clone(), evidence, &indices);
     let drafts_admitted = super::admit::admit_ready_drafts(history);
     history.bump_epoch();
-    Receipt {
+    Ok(Receipt {
         id: verified.meta.id.clone(),
         members,
         drafts_admitted,
-    }
+    })
 }

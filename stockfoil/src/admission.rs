@@ -268,17 +268,22 @@ impl Admission {
                     }
                     Ok(Readiness::Ready { undelivered: false }) => {
                         self.waiting = None;
-                        let receipt = crate::history::publish_verified(history, &verified, &[]);
-                        self.stage = Stage::Done(receipt);
+                        match crate::history::publish_verified(history, &verified, &[]) {
+                            Ok(receipt) => self.stage = Stage::Done(receipt),
+                            Err(error) => self.fail(error),
+                        }
                     }
                 }
             }
             Stage::Publish => {
                 let verified = Arc::clone(self.verified.as_ref().unwrap());
-                // Dependencies only accumulate and placement depends only on
-                // existing ancestry, so readiness established earlier still holds.
-                let receipt = crate::history::publish_verified(history, &verified, &self.payloads);
-                self.stage = Stage::Done(receipt);
+                // Dependencies only accumulate and existing ancestry is immutable,
+                // but newly delivered drafts may conflict with a member checked
+                // before binding. Publication revalidates all existing metadata.
+                match crate::history::publish_verified(history, &verified, &self.payloads) {
+                    Ok(receipt) => self.stage = Stage::Done(receipt),
+                    Err(error) => self.fail(error),
+                }
             }
             _ => {}
         }
