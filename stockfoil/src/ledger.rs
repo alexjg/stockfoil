@@ -162,6 +162,13 @@ impl Ledger {
         signer: &impl Signer,
         bind: &mut dyn Bind,
     ) -> Result<Signed, Error> {
+        self.sign_drafts_staged(signer, &mut Unstaged(bind))
+    }
+    pub(crate) fn sign_drafts_staged(
+        &mut self,
+        signer: &impl Signer,
+        bind: &mut impl StagedBind,
+    ) -> Result<Signed, Error> {
         let drafts: Vec<_> = self
             .history
             .drafts()
@@ -177,7 +184,7 @@ impl Ledger {
                 author: signer.author(),
                 parents: self.parents(&hash).unwrap(),
             };
-            let signed = self.attach_signature(&draft, signer.sign(&hash), bind)?;
+            let signed = self.attach_signature_staged(&draft, signer.sign(&hash), bind)?;
             outcome.admitted.extend(signed.admitted);
             outcome.released.extend(signed.released);
             outcome.failed.extend(signed.failed);
@@ -191,12 +198,20 @@ impl Ledger {
         signature: Signature,
         bind: &mut dyn Bind,
     ) -> Result<Signed, Error> {
+        self.attach_signature_staged(draft, signature, &mut Unstaged(bind))
+    }
+    pub(crate) fn attach_signature_staged(
+        &mut self,
+        draft: &Draft,
+        signature: Signature,
+        bind: &mut impl StagedBind,
+    ) -> Result<Signed, Error> {
         if self.is_admitted(&draft.hash) {
             return Ok(Signed::default());
         }
         let before: Vec<_> = self.history.drafts().collect();
         self.history.sign(draft.author, draft.hash, signature)?;
-        let (released, failed) = self.drain(bind)?;
+        let (released, failed) = self.drain_staged(bind)?;
         let admitted = before.into_iter().filter(|h| self.is_admitted(h)).collect();
         Ok(Signed {
             admitted,
@@ -229,11 +244,21 @@ impl Ledger {
     /// Place a byte-verified admission, binding payload IDs only on publication.
     /// Parking/eviction never binds. Returned receipts include released items
     /// so transport metadata can be checked against their actual members.
-    pub fn admit(&mut self, mut op: Admission, bind: &mut dyn Bind) -> Result<Received, Error> {
+    pub fn admit(&mut self, op: Admission, bind: &mut dyn Bind) -> Result<Received, Error> {
+        self.admit_staged(op, None, &mut Unstaged(bind))
+    }
+    pub(crate) fn admit_staged(
+        &mut self,
+        mut op: Admission,
+        op_staged: Option<u64>,
+        bind: &mut impl StagedBind,
+    ) -> Result<Received, Error> {
         if op.format() != self.format() {
+            bind.release(op_staged);
             return Err(Error::WrongFormat);
         }
         if op.members().is_none() {
+            bind.release(op_staged);
             return Err(Error::Protocol(
                 "admit expects byte verification to be complete",
             ));
@@ -242,21 +267,35 @@ impl Ledger {
             match self.history.advance(&mut op) {
                 Next::Waiting(waiting) => {
                     let id = op.meta().unwrap().id.clone();
-                    return Ok(match self.queue.push(waiting, id, op)? {
+                    let pushed = match self.queue.push_staged(waiting, id, op_staged, op) {
+                        Ok(pushed) => pushed,
+                        Err(error) => {
+                            bind.release(op_staged);
+                            return Err(error);
+                        }
+                    };
+                    return Ok(match pushed {
                         None => Received::Waiting(waiting),
-                        Some(evicted) => Received::Evicted {
-                            waiting,
-                            evicted: evicted.id,
-                        },
+                        Some((evicted, evicted_staged)) => {
+                            bind.release(evicted_staged);
+                            Received::Evicted {
+                                waiting,
+                                evicted: evicted.id,
+                            }
+                        }
                     });
                 }
                 Next::Request(ticket, crate::Request::Bind { .. }) => {
-                    let ids = bind.bind(&op.meta().unwrap().id, op.members().unwrap());
-                    op.reply(ticket, Reply::Bound(&ids)).map_err(reply_error)?;
+                    let ids = bind.bind(op_staged, &op.meta().unwrap().id, op.members().unwrap());
+                    if let Err(error) = op.reply(ticket, Reply::Bound(&ids)).map_err(reply_error) {
+                        bind.release(op_staged);
+                        return Err(error);
+                    }
                 }
                 Next::Done(receipt) => {
                     let mut items = vec![receipt.clone()];
-                    let (released, failed) = self.drain(bind)?;
+                    bind.release(op_staged);
+                    let (released, failed) = self.drain_staged(bind)?;
                     items.extend(released);
                     let delivered = items
                         .iter()
@@ -270,41 +309,61 @@ impl Ledger {
                         failed,
                     });
                 }
-                Next::Failed(error) => return Err(error.clone()),
+                Next::Failed(error) => {
+                    let error = error.clone();
+                    bind.release(op_staged);
+                    return Err(error);
+                }
                 other => {
-                    return Err(Error::Protocol(match other {
+                    let message = match other {
                         Next::Request(..) | Next::AwaitReply => {
                             "admission still needs byte replies"
                         }
                         _ => "admission is not ready for publication",
-                    }));
+                    };
+                    bind.release(op_staged);
+                    return Err(Error::Protocol(message));
                 }
             }
         }
     }
     #[allow(clippy::type_complexity)] // receipts plus per-item placement failures
-    fn drain(
+    fn drain_staged(
         &mut self,
-        bind: &mut dyn Bind,
+        bind: &mut impl StagedBind,
     ) -> Result<(Vec<Receipt>, Vec<(ItemId, Error)>), Error> {
         let mut receipts = Vec::new();
         let mut failed = Vec::new();
-        while let Some(next) = self.queue.poll(&mut self.history) {
+        while let Some((next, staged)) = self.queue.poll_staged(&mut self.history) {
             match next {
-                QueueNext::Done { receipt, .. } => receipts.push(receipt),
-                QueueNext::Failed { context, error } => failed.push((context, error)),
+                QueueNext::Done { receipt, .. } => {
+                    bind.release(staged);
+                    receipts.push(receipt);
+                }
+                QueueNext::Failed { context, error } => {
+                    bind.release(staged);
+                    failed.push((context, error));
+                }
                 QueueNext::Bind {
                     context,
                     mut op,
                     ticket,
                     ..
                 } => {
-                    let ids = bind.bind(&context, op.members().unwrap());
-                    op.reply(ticket, Reply::Bound(&ids)).map_err(reply_error)?;
-                    match self.history.advance(&mut op) {
-                        Next::Done(receipt) => receipts.push(receipt.clone()),
-                        Next::Failed(error) => failed.push((context, error.clone())),
-                        _ => return Err(Error::Protocol("bound item did not publish")),
+                    let ids = bind.bind(staged, &context, op.members().unwrap());
+                    if let Err(error) = op.reply(ticket, Reply::Bound(&ids)).map_err(reply_error) {
+                        bind.release(staged);
+                        return Err(error);
+                    }
+                    let outcome = match self.history.advance(&mut op) {
+                        Next::Done(receipt) => Ok(Ok(receipt.clone())),
+                        Next::Failed(error) => Ok(Err((context, error.clone()))),
+                        _ => Err(Error::Protocol("bound item did not publish")),
+                    };
+                    bind.release(staged);
+                    match outcome? {
+                        Ok(receipt) => receipts.push(receipt),
+                        Err(failure) => failed.push(failure),
                     }
                 }
             }
@@ -357,6 +416,22 @@ impl<F: FnMut(&ItemId, &[CommitHash]) -> Vec<PayloadId>> Bind for F {
     fn bind(&mut self, item: &ItemId, members: &[CommitHash]) -> Vec<PayloadId> {
         self(item, members)
     }
+}
+pub(crate) trait StagedBind {
+    fn bind(
+        &mut self,
+        staged: Option<u64>,
+        item: &ItemId,
+        members: &[CommitHash],
+    ) -> Vec<PayloadId>;
+    fn release(&mut self, staged: Option<u64>);
+}
+struct Unstaged<'a>(&'a mut dyn Bind);
+impl StagedBind for Unstaged<'_> {
+    fn bind(&mut self, _: Option<u64>, item: &ItemId, members: &[CommitHash]) -> Vec<PayloadId> {
+        self.0.bind(item, members)
+    }
+    fn release(&mut self, _: Option<u64>) {}
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {

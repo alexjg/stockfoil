@@ -6,6 +6,8 @@ use crate::{
 use std::collections::HashMap;
 
 struct Staged {
+    id: ItemId,
+    hashes: Vec<CommitHash>,
     members: Vec<Bytes>,
     references: usize,
 }
@@ -21,7 +23,7 @@ pub struct Document<C: Codec> {
     codec: C,
     payloads: Vec<Bytes>,
     index: HashMap<CommitHash, PayloadId>,
-    staged: HashMap<ItemId, Staged>,
+    staged: HashMap<u64, Staged>,
 }
 impl<C: Codec> Document<C> {
     pub fn new(codec: C, author: Author) -> Self {
@@ -107,31 +109,28 @@ impl<C: Codec> Document<C> {
             .ok_or_else(|| Error::Storage("unknown in-memory payload ID".into()))
     }
     pub fn sign_drafts(&mut self, signer: &impl Signer) -> Result<Signed, Error> {
-        let (payloads, index, staged) = (&mut self.payloads, &mut self.index, &self.staged);
-        let signed = self
-            .ledger
-            .sign_drafts(signer, &mut |id: &ItemId, hashes: &[CommitHash]| {
-                bind(staged, payloads, index, id, hashes)
-            })?;
-        self.clean_signed(&signed);
-        Ok(signed)
+        let mut stager = DocumentStager {
+            payloads: &mut self.payloads,
+            index: &mut self.index,
+            staged: &mut self.staged,
+        };
+        self.ledger.sign_drafts_staged(signer, &mut stager)
     }
     pub fn attach_signature(
         &mut self,
         draft: &Draft,
         signature: Signature,
     ) -> Result<Signed, Error> {
-        let (payloads, index, staged) = (&mut self.payloads, &mut self.index, &self.staged);
-        let signed = self.ledger.attach_signature(
-            draft,
-            signature,
-            &mut |id: &ItemId, hashes: &[CommitHash]| bind(staged, payloads, index, id, hashes),
-        )?;
-        self.clean_signed(&signed);
-        Ok(signed)
+        let mut stager = DocumentStager {
+            payloads: &mut self.payloads,
+            index: &mut self.index,
+            staged: &mut self.staged,
+        };
+        self.ledger
+            .attach_signature_staged(draft, signature, &mut stager)
     }
-    /// Verify, admit or park one item. Staging is shared for duplicate parked
-    /// copies; admission and eviction release their staging references.
+    /// Verify, admit or park one item. Staging is shared for identical duplicate
+    /// parked copies; admission, failure and eviction release their staging references.
     pub fn receive(&mut self, item: &[u8]) -> Result<Received, Error> {
         let mut op = self.ledger.begin_memory_receive(item.len());
         let mut members: Option<Vec<Bytes>> = None;
@@ -216,49 +215,37 @@ impl<C: Codec> Document<C> {
             }
         }
         let id = op.meta().unwrap().id.clone();
-        self.staged
-            .entry(id.clone())
-            .and_modify(|s| s.references += 1)
-            .or_insert(Staged {
-                members: members.unwrap_or_default(),
+        let token = self.stage(id, op.members().unwrap(), members.unwrap_or_default())?;
+        let mut stager = DocumentStager {
+            payloads: &mut self.payloads,
+            index: &mut self.index,
+            staged: &mut self.staged,
+        };
+        self.ledger.admit_staged(op, Some(token), &mut stager)
+    }
+    fn stage(
+        &mut self,
+        id: ItemId,
+        hashes: &[CommitHash],
+        members: Vec<Bytes>,
+    ) -> Result<u64, Error> {
+        if let Some((&token, entry)) = self.staged.iter_mut().find(|(_, entry)| {
+            entry.id == id && entry.hashes.as_slice() == hashes && entry.members == members
+        }) {
+            entry.references += 1;
+            return Ok(token);
+        }
+        let token = crate::admission::next_ticket().ok_or(Error::Exhausted("request tickets"))?;
+        self.staged.insert(
+            token,
+            Staged {
+                id,
+                hashes: hashes.to_vec(),
+                members,
                 references: 1,
-            });
-        let (payloads, index, staged) = (&mut self.payloads, &mut self.index, &self.staged);
-        let outcome = self
-            .ledger
-            .admit(op, &mut |id: &ItemId, hashes: &[CommitHash]| {
-                bind(staged, payloads, index, id, hashes)
-            });
-        match &outcome {
-            Ok(Received::Admitted { items, failed, .. }) => {
-                for receipt in items {
-                    self.release(&receipt.id);
-                }
-                for (id, _) in failed {
-                    self.release(id);
-                }
-            }
-            Ok(Received::Evicted { evicted, .. }) => self.release(evicted),
-            Ok(Received::Waiting(_)) => {}
-            Err(_) => self.release(&id),
-        }
-        outcome
-    }
-    fn release(&mut self, id: &ItemId) {
-        if let Some(staged) = self.staged.get_mut(id) {
-            staged.references -= 1;
-            if staged.references == 0 {
-                self.staged.remove(id);
-            }
-        }
-    }
-    fn clean_signed(&mut self, signed: &Signed) {
-        for receipt in &signed.released {
-            self.release(&receipt.id);
-        }
-        for (id, _) in &signed.failed {
-            self.release(id);
-        }
+            },
+        );
+        Ok(token)
     }
     /// Encode from an owned plan with only a short borrow of the document.
     /// The caller can then await storage/network I/O and keep editing before
@@ -290,25 +277,47 @@ impl<C: Codec> Document<C> {
         }
     }
 }
-fn bind(
-    staged: &HashMap<ItemId, Staged>,
-    payloads: &mut Vec<Bytes>,
-    index: &mut HashMap<CommitHash, PayloadId>,
-    item: &ItemId,
-    hashes: &[CommitHash],
-) -> Vec<PayloadId> {
-    let members = &staged.get(item).expect("verified member staging").members;
-    hashes
-        .iter()
-        .zip(members)
-        .map(|(hash, bytes)| {
-            *index.entry(*hash).or_insert_with(|| {
-                let id = payloads.len() as PayloadId;
-                payloads.push(bytes.clone());
-                id
+struct DocumentStager<'a> {
+    payloads: &'a mut Vec<Bytes>,
+    index: &'a mut HashMap<CommitHash, PayloadId>,
+    staged: &'a mut HashMap<u64, Staged>,
+}
+impl crate::ledger::StagedBind for DocumentStager<'_> {
+    fn bind(
+        &mut self,
+        token: Option<u64>,
+        _item: &ItemId,
+        hashes: &[CommitHash],
+    ) -> Vec<PayloadId> {
+        let staged = self
+            .staged
+            .get(&token.expect("verified member staging"))
+            .expect("verified member staging");
+        debug_assert_eq!(staged.hashes.as_slice(), hashes);
+        debug_assert_eq!(staged.members.len(), hashes.len());
+        hashes
+            .iter()
+            .zip(&staged.members)
+            .map(|(hash, bytes)| {
+                *self.index.entry(*hash).or_insert_with(|| {
+                    let id = self.payloads.len() as PayloadId;
+                    self.payloads.push(bytes.clone());
+                    id
+                })
             })
-        })
-        .collect()
+            .collect()
+    }
+    fn release(&mut self, token: Option<u64>) {
+        let Some(token) = token else {
+            return;
+        };
+        if let Some(staged) = self.staged.get_mut(&token) {
+            staged.references -= 1;
+            if staged.references == 0 {
+                self.staged.remove(&token);
+            }
+        }
+    }
 }
 
 /// A captured in-memory export, acknowledged only after the destination has it.
@@ -442,5 +451,162 @@ mod tests {
         let weak: Vec<_> = receiver.payloads.iter().map(Arc::downgrade).collect();
         drop(receiver);
         assert!(weak.iter().all(|w| w.upgrade().is_none()));
+    }
+
+    fn commit_at_depth(
+        doc: &mut Document<Concatenated>,
+        parents: Vec<CommitHash>,
+        prefix: &[u8],
+        target_depth: usize,
+    ) -> (CommitHash, Bytes) {
+        for nonce in 0u64.. {
+            let mut bytes = prefix.to_vec();
+            bytes.extend_from_slice(&nonce.to_le_bytes());
+            let mut builder = doc
+                .history()
+                .begin_commit(doc.author(), parents.clone())
+                .unwrap();
+            builder.update(&bytes);
+            let prepared = builder.finish();
+            if crate::meta::depth(&prepared.hash) == target_depth {
+                let draft = doc.commit(bytes.clone(), Some(parents)).unwrap();
+                assert_eq!(draft.hash, prepared.hash);
+                return (draft.hash, Bytes::from(bytes));
+            }
+        }
+        unreachable!()
+    }
+
+    #[test]
+    fn misplaced_parked_fragments_sharing_an_item_id_cannot_corrupt_or_evict_valid_payloads() {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let author = Author::from(&key);
+        let format = FormatId::new("test/same-id-staging-v1").unwrap();
+        let mut sender = Document::new(Concatenated::new(format.clone()), author);
+
+        let (m_left, left_bytes) = commit_at_depth(&mut sender, vec![], b"LEFT:", 0);
+        let (b0, b0_bytes) = commit_at_depth(&mut sender, vec![m_left], b"B0:", 1);
+        let (m_right, right_bytes) = commit_at_depth(&mut sender, vec![b0], b"RIGHT:", 0);
+        let (head, head_bytes) = commit_at_depth(&mut sender, vec![m_left, m_right], b"HEAD:", 1);
+        sender.sign_drafts(&key).unwrap();
+
+        let export = sender.export(&ExportCursor::new());
+        assert_eq!(export.len(), 2);
+        let (base_info, base_item) = export.item(0).unwrap();
+        let (real_info, real_item) = export.item(1).unwrap();
+        assert_eq!(
+            base_info.id,
+            ItemId::Fragment(FragmentRange {
+                head: b0,
+                boundary: BTreeSet::new(),
+            })
+        );
+        let id = ItemId::Fragment(FragmentRange {
+            head,
+            boundary: BTreeSet::from([b0]),
+        });
+        assert_eq!(real_info.id, id);
+
+        let head_sig = Signature::from(ed25519_dalek::Signer::sign(&key, head.as_bytes()));
+
+        // Byte-verified 2-member item with the exact same ItemId, substituting
+        // M_left (an ancestor of B0) for M_right while B0 is not yet admitted.
+        let fake_two_meta = crate::BundleMeta {
+            id: id.clone(),
+            members: vec![
+                MemberShape {
+                    author,
+                    parents: vec![],
+                },
+                MemberShape {
+                    author,
+                    parents: vec![ParentRef::Member(0), ParentRef::External(m_right)],
+                },
+            ],
+            evidence: vec![Evidence {
+                author,
+                member: 1,
+                signature: head_sig,
+            }],
+        };
+        let mut fake_two = crate::wire::encode_header(&fake_two_meta, &format);
+        fake_two.extend(
+            sender
+                .codec()
+                .encode(&fake_two_meta, &[left_bytes.clone(), head_bytes.clone()])
+                .unwrap(),
+        );
+
+        // Byte-verified 1-member item with the exact same ItemId.
+        let fake_one_meta = crate::BundleMeta {
+            id: id.clone(),
+            members: vec![MemberShape {
+                author,
+                parents: vec![ParentRef::External(m_left), ParentRef::External(m_right)],
+            }],
+            evidence: vec![Evidence {
+                author,
+                member: 0,
+                signature: head_sig,
+            }],
+        };
+        let mut fake_one = crate::wire::encode_header(&fake_one_meta, &format);
+        fake_one.extend(
+            sender
+                .codec()
+                .encode(&fake_one_meta, std::slice::from_ref(&head_bytes))
+                .unwrap(),
+        );
+
+        // Case 1 & 2: both fake items and the real fragment parked together.
+        let mut receiver = Document::new(Concatenated::new(format.clone()), author);
+        assert!(matches!(
+            receiver.receive(&fake_two).unwrap(),
+            Received::Waiting(_)
+        ));
+        assert!(matches!(
+            receiver.receive(&fake_one).unwrap(),
+            Received::Waiting(_)
+        ));
+        assert!(matches!(
+            receiver.receive(&real_item).unwrap(),
+            Received::Waiting(_)
+        ));
+        assert_eq!(receiver.staged.len(), 3);
+
+        let Received::Admitted { failed, .. } = receiver.receive(&base_item).unwrap() else {
+            panic!("expected admission");
+        };
+        assert_eq!(
+            failed,
+            vec![
+                (id.clone(), Error::InvalidPlacement),
+                (id.clone(), Error::InvalidPlacement),
+            ]
+        );
+        assert!(receiver.staged.is_empty());
+        assert_eq!(receiver.payload(&m_left).unwrap(), left_bytes);
+        assert_eq!(receiver.payload(&b0).unwrap(), b0_bytes);
+        assert_eq!(receiver.payload(&m_right).unwrap(), right_bytes);
+        assert_eq!(receiver.payload(&head).unwrap(), head_bytes);
+
+        // Case 3: max_parked(1) evicts the misplaced item while keeping the real one's payloads.
+        let mut bounded = Document::new(Concatenated::new(format), author).with_max_parked(1);
+        assert!(matches!(
+            bounded.receive(&fake_two).unwrap(),
+            Received::Waiting(_)
+        ));
+        assert!(matches!(
+            bounded.receive(&real_item).unwrap(),
+            Received::Evicted { evicted, .. } if evicted == id
+        ));
+        assert_eq!(bounded.staged.len(), 1);
+        let Received::Admitted { failed, .. } = bounded.receive(&base_item).unwrap() else {
+            panic!("expected admission");
+        };
+        assert!(failed.is_empty());
+        assert!(bounded.staged.is_empty());
+        assert_eq!(bounded.payload(&m_right).unwrap(), right_bytes);
+        assert_eq!(bounded.payload(&head).unwrap(), head_bytes);
     }
 }

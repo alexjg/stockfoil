@@ -41,6 +41,7 @@ pub struct Evicted<T> {
 struct Entry<T> {
     dependency: CommitHash,
     context: T,
+    staged: Option<u64>,
     op: Admission,
 }
 
@@ -63,6 +64,8 @@ impl<T> Default for Queue<T> {
         Self::new()
     }
 }
+
+type PushedStaged<T> = Option<(Evicted<T>, Option<u64>)>;
 
 impl<T> Queue<T> {
     pub fn new() -> Self {
@@ -109,6 +112,18 @@ impl<T> Queue<T> {
         context: T,
         op: Admission,
     ) -> Result<Option<Evicted<T>>, Error> {
+        Ok(self
+            .push_staged(waiting_on, context, None, op)?
+            .map(|(evicted, _)| evicted))
+    }
+
+    pub(crate) fn push_staged(
+        &mut self,
+        waiting_on: CommitHash,
+        context: T,
+        staged: Option<u64>,
+        op: Admission,
+    ) -> Result<PushedStaged<T>, Error> {
         if op.waiting_on() != Some(waiting_on) {
             return Err(Error::Protocol(
                 "queue expects a verified waiting admission",
@@ -117,16 +132,19 @@ impl<T> Queue<T> {
         let entry = Entry {
             dependency: waiting_on,
             context,
+            staged,
             op,
         };
         if self.capacity == 0 {
-            return Ok(Some(Self::evicted(entry)));
+            return Ok(Some((Self::evicted(entry), staged)));
         }
         let age = self.next;
         let next = age.checked_add(1).ok_or(Error::Exhausted("queue ages"))?;
         let evicted = if self.len() == self.capacity {
             let oldest = *self.entries.first_key_value().unwrap().0;
-            Some(Self::evicted(self.remove(oldest)))
+            let removed = self.remove(oldest);
+            let evicted_staged = removed.staged;
+            Some((Self::evicted(removed), evicted_staged))
         } else {
             None
         };
@@ -167,11 +185,21 @@ impl<T> Queue<T> {
     /// changing its original parking age, then continue searching. Publication
     /// by a returned `Bind` operation can release further entries on later polls.
     pub fn poll(&mut self, history: &mut History) -> Option<QueueNext<T>> {
+        self.poll_staged(history).map(|(next, _)| next)
+    }
+
+    pub(crate) fn poll_staged(
+        &mut self,
+        history: &mut History,
+    ) -> Option<(QueueNext<T>, Option<u64>)> {
         loop {
             let dep = *self.waiting.keys().find(|hash| history.is_admitted(hash))?;
             let age = *self.waiting[&dep].first().unwrap();
             let Entry {
-                context, mut op, ..
+                context,
+                staged,
+                mut op,
+                ..
             } = self.remove(age);
             match history.advance(&mut op) {
                 Next::Waiting(other_dep) => {
@@ -180,30 +208,40 @@ impl<T> Queue<T> {
                         Entry {
                             dependency: other_dep,
                             context,
+                            staged,
                             op,
                         },
                     );
                 }
                 Next::Done(receipt) => {
-                    return Some(QueueNext::Done {
-                        context,
-                        receipt: receipt.clone(),
-                    });
+                    return Some((
+                        QueueNext::Done {
+                            context,
+                            receipt: receipt.clone(),
+                        },
+                        staged,
+                    ));
                 }
                 Next::Failed(error) => {
-                    return Some(QueueNext::Failed {
-                        context,
-                        error: error.clone(),
-                    });
+                    return Some((
+                        QueueNext::Failed {
+                            context,
+                            error: error.clone(),
+                        },
+                        staged,
+                    ));
                 }
                 Next::Request(ticket, Request::Bind { meta }) => {
                     let member_count = meta.len();
-                    return Some(QueueNext::Bind {
-                        context,
-                        op,
-                        ticket,
-                        member_count,
-                    });
+                    return Some((
+                        QueueNext::Bind {
+                            context,
+                            op,
+                            ticket,
+                            member_count,
+                        },
+                        staged,
+                    ));
                 }
                 other => unreachable!("unexpected state from queued admission: {other:?}"),
             }
