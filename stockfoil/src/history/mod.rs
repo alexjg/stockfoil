@@ -285,6 +285,7 @@ impl History {
         {
             return Err(Error::MissingParent(*missing));
         }
+        self.require_publication_epoch()?;
         self.insert(
             prepared.hash,
             prepared.author,
@@ -314,6 +315,7 @@ impl History {
             return Err(Error::NotDraft(hash));
         }
         crate::evidence::verify_signature(&author, &hash, &signature)?;
+        self.require_publication_epoch()?;
         self.signatures
             .entry(idx)
             .or_default()
@@ -462,6 +464,14 @@ impl History {
     fn parent_nodes(&self, idx: NodeIdx) -> &[NodeIdx] {
         let node = self.node(idx);
         &self.parent_ids[node.parents_start..node.parents_start + node.parents_len as usize]
+    }
+
+    fn require_publication_epoch(&self) -> Result<(), Error> {
+        if self.epoch == u64::MAX {
+            Err(Error::Exhausted("history epoch"))
+        } else {
+            Ok(())
+        }
     }
 
     fn bump_epoch(&mut self) {

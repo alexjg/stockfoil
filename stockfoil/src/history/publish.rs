@@ -110,6 +110,7 @@ pub(crate) fn publish_verified(
     verified: &Verified,
     payloads: &[PayloadId],
 ) -> Result<Receipt, Error> {
+    history.require_publication_epoch()?;
     check_existing_members(history, verified)?;
     let mut members = Vec::with_capacity(verified.hashes.len());
     let mut indices = Vec::with_capacity(verified.hashes.len());

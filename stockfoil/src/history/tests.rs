@@ -312,6 +312,73 @@ fn receive_test_item(h: &mut History, item: &[u8]) -> Result<Receipt, Error> {
     }
 }
 
+#[test]
+fn local_publication_and_signing_reject_epoch_exhaustion_without_mutation() {
+    let alice = key(1);
+    let writer = author(&alice);
+    let mut history = History::new();
+    history.epoch = u64::MAX - 1;
+    let mut first = history.begin_commit(writer, vec![]).unwrap();
+    first.update(b"last local publication");
+    let prepared = first.finish();
+    let draft = prepared.hash;
+    history.publish_commit(prepared, 11).unwrap();
+    assert_eq!(history.epoch(), u64::MAX);
+
+    let mut next = history.begin_commit(writer, vec![draft]).unwrap();
+    next.update(b"no local epoch left");
+    let before = format!("{history:?}");
+    assert_eq!(
+        history.publish_commit(next.finish(), 12).unwrap_err(),
+        Error::Exhausted("history epoch")
+    );
+    assert_eq!(
+        history.sign(writer, draft, sign_commit(&alice, &draft)),
+        Err(Error::Exhausted("history epoch"))
+    );
+    assert!(!history.is_admitted(&draft));
+    assert_eq!(format!("{history:?}"), before);
+}
+
+#[test]
+fn received_publication_rejects_epoch_exhaustion_without_delivering_the_item() {
+    let alice = key(1);
+    let item = |payload: &[u8]| {
+        let hash = calc_hash(&[], &author(&alice), payload);
+        let meta = crate::BundleMeta {
+            id: ItemId::Commit(hash),
+            members: vec![crate::MemberShape {
+                author: author(&alice),
+                parents: vec![],
+            }],
+            evidence: vec![crate::meta::Evidence {
+                author: author(&alice),
+                member: 0,
+                signature: sign_commit(&alice, &hash),
+            }],
+        };
+        (hash, encode_test_item(&meta, &[payload]))
+    };
+    let mut history = History::new();
+    history.epoch = u64::MAX - 1;
+    let (last, bytes) = item(b"last received publication");
+    assert_eq!(
+        receive_test_item(&mut history, &bytes).unwrap().id,
+        ItemId::Commit(last)
+    );
+    assert_eq!(history.epoch(), u64::MAX);
+    assert!(history.is_admitted(&last));
+
+    let (next, bytes) = item(b"no receive epoch left");
+    let before = format!("{history:?}");
+    assert_eq!(
+        receive_test_item(&mut history, &bytes),
+        Err(Error::Exhausted("history epoch"))
+    );
+    assert!(history.lookup(&next).is_none());
+    assert_eq!(format!("{history:?}"), before);
+}
+
 struct TestMember {
     parents: Vec<crate::ParentRef>,
     payload: Vec<u8>,
