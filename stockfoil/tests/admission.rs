@@ -190,6 +190,219 @@ fn admits_with_one_byte_reads_and_one_byte_decoder_output() {
     assert!(counts.canonical_bytes >= canonical as u64);
 }
 
+fn verified_for_ledger(ledger: &Ledger, host: &mut Host, blob: &[u8; 32]) -> Admission {
+    let mut op = ledger.begin_receive();
+    let mut decoder = None;
+    loop {
+        match op.next() {
+            Next::Continue => {}
+            Next::NeedHistory => break,
+            Next::Request(ticket, request) => {
+                let reply = host.execute(blob, request, &mut decoder);
+                op.reply(ticket, reply.reply()).unwrap();
+            }
+            other => panic!("unexpected byte-stage outcome: {other:?}"),
+        }
+    }
+    op
+}
+
+#[test]
+fn ledger_rejects_an_operation_bound_to_another_history_without_binding() {
+    let (items, _) = items();
+    let original = Ledger::new(format(), Author::from(&key(2)));
+    let mut receiving = Ledger::new(format(), Author::from(&key(2)));
+    let mut host = Host::default();
+    let blob = host.store(fragment(&items));
+    let op = verified_for_ledger(&original, &mut host, &blob);
+    let mut binds = 0;
+    let rejected = receiving.admit(op, &mut |_: &ItemId, _: &[CommitHash]| {
+        binds += 1;
+        Vec::new()
+    });
+    assert_eq!(rejected, Err(Error::WrongHistory));
+    assert_eq!(binds, 0);
+    assert_eq!(receiving.epoch(), 0);
+    assert!(receiving.is_empty());
+    assert_eq!(receiving.parked(), 0);
+}
+
+#[test]
+fn ledger_reports_the_exact_items_and_member_order_across_parking_and_binding() {
+    let (items, hashes) = items();
+    let mut ledger = Ledger::new(format(), Author::from(&key(2)));
+    let mut host = Host::default();
+    let (parent, parent_bytes) = items.iter().find(|(id, _)| id.head() == hashes[4]).unwrap();
+    let (child, child_bytes) = items.iter().find(|(id, _)| id.head() == hashes[5]).unwrap();
+    let child_blob = host.store(child_bytes.clone());
+    let child_op = verified_for_ledger(&ledger, &mut host, &child_blob);
+    let mut no_bind =
+        |_: &ItemId, _: &[CommitHash]| -> Vec<PayloadId> { panic!("a parked offer must not bind") };
+    assert_eq!(
+        ledger.admit(child_op, &mut no_bind),
+        Ok(Received::Waiting(parent.head()))
+    );
+    assert!(ledger.is_empty());
+    assert_eq!(ledger.parked(), 1);
+
+    let parent_blob = host.store(parent_bytes.clone());
+    let parent_op = verified_for_ledger(&ledger, &mut host, &parent_blob);
+    let mut requests = Vec::new();
+    let mut next_id = 100;
+    let mut bind = |id: &ItemId, members: &[CommitHash]| {
+        requests.push((id.clone(), members.to_vec()));
+        let ids = (next_id..next_id + members.len() as u64).collect();
+        next_id += members.len() as u64;
+        ids
+    };
+    let Received::Admitted {
+        items: receipts,
+        delivered,
+        failed,
+    } = ledger.admit(parent_op, &mut bind).unwrap()
+    else {
+        panic!("the parent must admit and release the child");
+    };
+    assert!(failed.is_empty());
+    assert_eq!(
+        requests,
+        [
+            (parent.clone(), hashes[..5].to_vec()),
+            (child.clone(), hashes[5..].to_vec())
+        ]
+    );
+    assert_eq!(delivered, hashes);
+    assert_eq!(receipts.len(), requests.len());
+    for (receipt, (id, members)) in receipts.iter().zip(requests) {
+        assert_eq!(receipt.id, id);
+        assert_eq!(
+            receipt.members.iter().map(|m| m.hash).collect::<Vec<_>>(),
+            members
+        );
+    }
+    for (i, hash) in hashes.iter().enumerate() {
+        assert!(ledger.is_admitted(hash));
+        assert_eq!(ledger.payload_id(hash), Some(100 + i as u64));
+    }
+    assert_eq!(ledger.parked(), 0);
+}
+
+#[test]
+fn ledger_rejects_a_bad_bind_count_before_publishing_or_parking() {
+    let (items, _) = items();
+    let mut ledger = Ledger::new(format(), Author::from(&key(2)));
+    let mut host = Host::default();
+    let blob = host.store(fragment(&items));
+    let op = verified_for_ledger(&ledger, &mut host, &blob);
+    let epoch = ledger.epoch();
+    let mut binds = 0;
+    let mut bad_bind = |_id: &ItemId, members: &[CommitHash]| {
+        assert!(!members.is_empty());
+        binds += 1;
+        Vec::new()
+    };
+    assert_eq!(
+        ledger.admit(op, &mut bad_bind),
+        Err(Error::Protocol("wrong number of payload IDs"))
+    );
+    assert_eq!(binds, 1);
+    assert_eq!(ledger.epoch(), epoch);
+    assert!(ledger.is_empty());
+    assert_eq!(ledger.parked(), 0);
+}
+
+#[test]
+fn ledger_drain_keeps_prior_publication_when_a_released_bind_reply_is_bad() {
+    let (items, hashes) = items();
+    let mut ledger = Ledger::new(format(), Author::from(&key(2)));
+    let mut host = Host::default();
+    let parent = hashes[4];
+    let child = hashes[5];
+    let child_bytes = &items.iter().find(|(id, _)| id.head() == child).unwrap().1;
+    let child_blob = host.store(child_bytes.clone());
+    let child_op = verified_for_ledger(&ledger, &mut host, &child_blob);
+    let mut no_bind =
+        |_: &ItemId, _: &[CommitHash]| -> Vec<PayloadId> { panic!("parking must not bind") };
+    assert_eq!(
+        ledger.admit(child_op, &mut no_bind),
+        Ok(Received::Waiting(parent))
+    );
+    assert_eq!(ledger.parked(), 1);
+
+    let parent_blob = host.store(fragment(&items));
+    let parent_op = verified_for_ledger(&ledger, &mut host, &parent_blob);
+    let before = ledger.epoch();
+    let mut bound = Vec::new();
+    let mut bind = |id: &ItemId, members: &[CommitHash]| {
+        bound.push(id.head());
+        if id.head() == child {
+            Vec::new()
+        } else {
+            (0..members.len() as u64).collect()
+        }
+    };
+    assert_eq!(
+        ledger.admit(parent_op, &mut bind),
+        Err(Error::Protocol("wrong number of payload IDs"))
+    );
+    assert_eq!(bound, vec![parent, child]);
+    assert_eq!(ledger.epoch(), before + 1);
+    assert!(hashes[..5].iter().all(|h| ledger.is_admitted(h)));
+    assert!(!ledger.contains(&child));
+    assert_eq!(ledger.parked(), 0);
+    assert!(ledger.missing().is_empty());
+}
+
+#[test]
+fn bulk_signing_keeps_the_first_admission_when_a_later_signature_is_rejected() {
+    struct RejectSecond<'a> {
+        key: &'a ed25519_dalek::SigningKey,
+        second: CommitHash,
+    }
+    impl Signer for RejectSecond<'_> {
+        fn author(&self) -> Author {
+            Author::from(self.key)
+        }
+        fn sign(&self, hash: &CommitHash) -> Signature {
+            if *hash == self.second {
+                Signature::from([0; 64])
+            } else {
+                Signature::from(ed25519_dalek::Signer::sign(self.key, hash.as_bytes()))
+            }
+        }
+    }
+    let alice = key(1);
+    let author = Author::from(&alice);
+    let mut ledger = Ledger::new(format(), author);
+    let mut drafts = Vec::new();
+    for (i, tag) in ["first signature", "second signature"]
+        .into_iter()
+        .enumerate()
+    {
+        let bytes = payload_at_depth(&alice, &[], 0, tag);
+        let mut b = ledger.history().begin_commit(author, vec![]).unwrap();
+        b.update(&bytes);
+        drafts.push(ledger.commit(b.finish(), i as u64).unwrap());
+    }
+    let signer = RejectSecond {
+        key: &alice,
+        second: drafts[1].hash,
+    };
+    let before = ledger.epoch();
+    let mut no_bind = |_: &ItemId, _: &[CommitHash]| -> Vec<PayloadId> { panic!("no queued work") };
+    assert_eq!(
+        ledger.sign_drafts(&signer, &mut no_bind),
+        Err(Error::InvalidSignature { author, member: 0 })
+    );
+    assert!(ledger.is_admitted(&drafts[0].hash));
+    assert!(!ledger.is_admitted(&drafts[1].hash));
+    assert_eq!(ledger.epoch(), before + 1);
+    assert_eq!(
+        ledger.drafts().map(|d| d.hash).collect::<Vec<_>>(),
+        vec![drafts[1].hash]
+    );
+}
+
 #[test]
 fn stale_duplicate_and_wrong_kind_replies_do_not_disturb_the_operation() {
     let (items, _) = items();

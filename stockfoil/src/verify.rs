@@ -1,276 +1,432 @@
-//! Incremental bundle verification. Canonical member bytes arrive in order and
-//! are hashed as they stream past; nothing is buffered. Only this module creates
-//! [`Verified`], and history admits nothing else from received data.
-use crate::evidence::{Coverage, reach, verify_signature};
-use crate::meta::{CommitHasher, depth};
+//! Incremental verification is shared checked production code. The actual outer
+//! byte/member guards and post-member continuation are imported, not reimplemented.
+pub(crate) use crate::verified::verifier_evidence::Verified;
+pub(crate) use crate::verified::verifier_stream::Verifier;
+#[cfg(test)]
 use crate::{BundleMeta, CommitHash, Error, ItemId, Limits, ParentRef};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+#[cfg(test)]
+use std::{collections::BTreeSet, sync::Arc};
 
-/// Work units charged for one signature check, relative to one hashed byte.
-pub(crate) const SIGNATURE_COST: usize = 16 * 1024;
+#[cfg(test)]
+mod data_buffer_tests {
+    use super::*;
+    use crate::{Author, FragmentRange, MemberShape};
 
-/// An authenticated bundle: identities reconstructed from canonical bytes,
-/// every signature checked, and every member covered by its author's signature.
-/// Placement in history is checked separately at admission.
-#[derive(Debug)]
-pub(crate) struct Verified {
-    pub meta: Arc<BundleMeta>,
-    pub hashes: Vec<CommitHash>,
-    /// Parent references leaving the bundle, sorted and distinct.
-    pub external: BTreeSet<CommitHash>,
-    /// The rows of `meta.evidence` that cover the bundle (see [`coverage`]).
-    pub evidence: Vec<usize>,
+    #[test]
+    fn actual_signature_phase_rejects_invalid_duplicate_rows_before_coverage() {
+        use ed25519_dalek::{Signer, SigningKey};
+        let signer = SigningKey::from_bytes(&[4; 32]);
+        let author = Author::from(&signer);
+        let history = crate::History::new();
+        let mut builder = history.begin_commit(author, vec![]).unwrap();
+        builder.update(b"real");
+        let hash = builder.finish().hash;
+        let signature = crate::Signature::from(signer.sign(hash.as_bytes()));
+        let mut corrupt = <[u8; 64]>::from(signature);
+        corrupt[0] ^= 1;
+        let meta = Arc::new(BundleMeta {
+            id: ItemId::Commit(hash),
+            members: vec![MemberShape {
+                author,
+                parents: vec![],
+            }],
+            evidence: vec![
+                crate::meta::Evidence {
+                    author,
+                    member: 0,
+                    signature,
+                },
+                crate::meta::Evidence {
+                    author,
+                    member: 0,
+                    signature: crate::Signature::from(corrupt),
+                },
+            ],
+        });
+        let mut verifier = Verifier::new(meta, &Limits::default()).unwrap();
+        verifier.update(b"real").unwrap();
+        verifier.end_member().unwrap();
+        assert_eq!(verifier.finish(0), Ok(1));
+        assert_eq!(
+            verifier.finish(0),
+            Ok(crate::verified::signature_rows::SIGNATURE_COST)
+        );
+        assert_eq!(
+            verifier.finish(0),
+            Err(Error::InvalidSignature { author, member: 0 })
+        );
+        assert!(verifier.result().is_none());
+    }
+
+    #[test]
+    fn actual_streaming_budget_and_member_reset_match_local_public_hashing() {
+        let author = Author::try_from(&[1u8; 32][..]).unwrap();
+        let meta = Arc::new(BundleMeta {
+            id: ItemId::Fragment(FragmentRange {
+                head: CommitHash::from([0; 32]),
+                boundary: BTreeSet::new(),
+            }),
+            members: vec![
+                MemberShape {
+                    author,
+                    parents: vec![],
+                },
+                MemberShape {
+                    author,
+                    parents: vec![ParentRef::Member(0)],
+                },
+            ],
+            evidence: vec![],
+        });
+        let mut limits = Limits::default();
+        limits.max_canonical_bytes = 3;
+        let mut verifier = Verifier::new(meta, &limits).unwrap();
+        verifier.update(b"a").unwrap();
+        verifier.end_member().unwrap();
+        let root = verifier.hashes_for_test().as_slice()[0];
+        assert_eq!(
+            verifier.update(b"bad"),
+            Err(Error::Limit("canonical bytes"))
+        );
+        verifier.update(b"b").unwrap();
+        verifier.update(b"c").unwrap();
+        verifier.end_member().unwrap();
+        assert_eq!(verifier.members_ended(), 2);
+        let mut history = crate::History::new();
+        history
+            .publish_commit(
+                crate::Prepared {
+                    hash: root,
+                    author,
+                    parents: vec![],
+                },
+                1,
+            )
+            .unwrap();
+        let mut expected = history.begin_commit(author, vec![root]).unwrap();
+        expected.update(b"bc");
+        assert_eq!(
+            verifier.hashes_for_test().as_slice()[1],
+            expected.finish().hash
+        );
+        assert_eq!(
+            verifier.update(&[]),
+            Err(Error::Protocol("canonical bytes after the last member"))
+        );
+    }
+
+    #[test]
+    fn actual_member_reconstruction_rejects_duplicate_hashes_without_advancing() {
+        let author = Author::try_from(&[1u8; 32][..]).unwrap();
+        let meta = Arc::new(BundleMeta {
+            id: ItemId::Fragment(FragmentRange {
+                head: CommitHash::from([0; 32]),
+                boundary: BTreeSet::new(),
+            }),
+            members: vec![
+                MemberShape {
+                    author,
+                    parents: vec![],
+                },
+                MemberShape {
+                    author,
+                    parents: vec![],
+                },
+            ],
+            evidence: vec![],
+        });
+        let mut verifier = Verifier::new(meta, &Limits::default()).unwrap();
+        verifier.end_member().unwrap();
+        assert_eq!(verifier.members_ended(), 1);
+        assert_eq!(
+            verifier.end_member(),
+            Err(Error::InvalidItem("duplicate member"))
+        );
+        assert_eq!(verifier.members_ended(), 1);
+        assert!(verifier.result().is_none());
+        let first = verifier.hashes_for_test().as_slice()[0];
+        assert_eq!(verifier.hashes_for_test().position(&first), Some(0));
+    }
 }
 
-impl Verified {
-    /// Commits that must already be admitted: boundaries and external parents.
-    pub fn dependencies(&self) -> BTreeSet<CommitHash> {
-        let mut deps = self.external.clone();
-        if let ItemId::Fragment(range) = &self.meta.id {
-            deps.extend(&range.boundary);
-        }
-        deps
-    }
+#[cfg(test)]
+mod evidence_continuation_tests {
+    use super::*;
+    use crate::meta::Evidence;
+    use crate::{Author, MemberShape, Signature};
+    use ed25519_dalek::{Signer, SigningKey};
 
-    pub fn parents(&self, member: usize) -> impl ExactSizeIterator<Item = CommitHash> + '_ {
-        self.meta.members[member].parents.iter().map(|p| match *p {
-            ParentRef::Member(i) => self.hashes[i],
-            ParentRef::External(h) => h,
-        })
-    }
-}
-
-enum Phase {
-    Members,
-    Signatures(usize),
-    Coverage(Coverage),
-    Done,
-}
-
-pub(crate) struct Verifier {
-    meta: Arc<BundleMeta>,
-    limits: Limits,
-    phase: Phase,
-    payload: blake3::Hasher,
-    canonical_bytes: u64,
-    hashes: Vec<CommitHash>,
-    by_hash: BTreeMap<CommitHash, usize>,
-    result: Option<Arc<Verified>>,
-}
-
-fn invalid<T>(why: &'static str) -> Result<T, Error> {
-    Err(Error::InvalidItem(why))
-}
-
-impl Verifier {
-    /// Check everything that does not need member contents.
-    pub fn new(meta: Arc<BundleMeta>, limits: &Limits) -> Result<Self, Error> {
-        let n = meta.members.len();
-        if n > limits.max_members {
-            return Err(Error::Limit("members"));
-        }
-        if meta.evidence.len() > limits.max_signatures {
-            return Err(Error::Limit("signatures"));
-        }
-        match &meta.id {
-            ItemId::Commit(_) if n != 1 => return invalid("a commit has exactly one member"),
-            ItemId::Fragment(range) => {
-                let head_depth = depth(&range.head);
-                if n == 0 || head_depth == 0 {
-                    return invalid("a fragment head must have nonzero depth");
-                }
-                if range.boundary.len() > limits.max_boundaries {
-                    return Err(Error::Limit("boundaries"));
-                }
-                if range.boundary.iter().any(|b| depth(b) < head_depth) {
-                    return invalid("boundary shallower than head");
-                }
-            }
-            _ => {}
-        }
-        let mut parents = 0usize;
-        for (i, member) in meta.members.iter().enumerate() {
-            parents = parents.saturating_add(member.parents.len());
-            if parents > limits.max_parents {
-                return Err(Error::Limit("parents"));
-            }
-            if member
-                .parents
-                .iter()
-                .any(|p| matches!(p, ParentRef::Member(j) if *j >= i))
-            {
-                return invalid("member parent must be an earlier member");
-            }
-        }
-        if meta.evidence.iter().any(|e| e.member >= n) {
-            return invalid("signature target out of range");
-        }
-        Ok(Self {
-            meta,
-            limits: limits.clone(),
-            phase: Phase::Members,
-            payload: blake3::Hasher::new(),
-            canonical_bytes: 0,
-            hashes: Vec::with_capacity(n),
-            by_hash: BTreeMap::new(),
-            result: None,
-        })
-    }
-
-    pub fn meta(&self) -> &Arc<BundleMeta> {
-        &self.meta
-    }
-
-    /// Members whose contents have ended so far.
-    pub fn members_ended(&self) -> usize {
-        self.hashes.len()
-    }
-
-    pub fn result(&self) -> Option<&Arc<Verified>> {
-        self.result.as_ref()
-    }
-
-    /// Hash canonical bytes of the current member.
-    pub fn update(&mut self, canonical: &[u8]) -> Result<(), Error> {
-        if !matches!(self.phase, Phase::Members) || self.hashes.len() == self.meta.len() {
-            return Err(Error::Protocol("canonical bytes after the last member"));
-        }
-        self.canonical_bytes = self
-            .canonical_bytes
-            .checked_add(canonical.len() as u64)
-            .filter(|&total| total <= self.limits.max_canonical_bytes)
-            .ok_or(Error::Limit("canonical bytes"))?;
-        self.payload.update(canonical);
-        Ok(())
-    }
-
-    /// Close the current member and reconstruct its commit hash.
-    pub fn end_member(&mut self) -> Result<(), Error> {
-        let index = self.hashes.len();
-        if !matches!(self.phase, Phase::Members) || index == self.meta.len() {
-            return Err(Error::Protocol("more member boundaries than members"));
-        }
-        let payload: [u8; 32] = self.payload.finalize().into();
-        self.payload.reset();
-        let member = &self.meta.members[index];
-        let mut hasher = CommitHasher::new(member.parents.len());
-        for parent in &member.parents {
-            hasher.parent(match parent {
-                ParentRef::Member(i) => &self.hashes[*i],
-                ParentRef::External(h) => h,
-            });
-        }
-        let hash = hasher.finish(&member.author, &payload);
-        if self.by_hash.insert(hash, index).is_some() {
-            return invalid("duplicate member");
-        }
-        if let ItemId::Fragment(range) = &self.meta.id
-            && (range.boundary.contains(&hash)
-                || (hash != range.head && depth(&hash) >= depth(&range.head)))
-        {
-            return invalid("member at or below a boundary level");
-        }
-        self.hashes.push(hash);
-        Ok(())
-    }
-
-    /// After every member has ended: check closure and evidence. Returns the
-    /// work used; call again until [`Self::result`] is available.
-    pub fn finish(&mut self, budget: usize) -> Result<usize, Error> {
-        match self.phase {
-            Phase::Members => {
-                if self.hashes.len() != self.meta.len() {
-                    return Err(Error::Protocol("decoder finished before every member"));
-                }
-                self.check_structure()?;
-                self.phase = Phase::Signatures(0);
-                Ok(self.meta.len())
-            }
-            Phase::Signatures(start) => {
-                let count = (budget / SIGNATURE_COST).max(1);
-                let end = (start + count).min(self.meta.evidence.len());
-                for e in &self.meta.evidence[start..end] {
-                    verify_signature(&e.author, &self.hashes[e.member], &e.signature).map_err(
-                        |error| match error {
-                            Error::InvalidSignature { author, .. } => Error::InvalidSignature {
-                                author,
-                                member: e.member,
-                            },
-                            other => other,
-                        },
-                    )?;
-                }
-                self.phase = if end == self.meta.evidence.len() {
-                    Phase::Coverage(Coverage::new(&self.meta))
-                } else {
-                    Phase::Signatures(end)
-                };
-                Ok((end - start) * SIGNATURE_COST)
-            }
-            Phase::Coverage(ref mut coverage) => {
-                let work = coverage
-                    .step(&self.meta, budget)
-                    .map_err(|(author, member)| Error::MissingSignature { author, member })?;
-                if let Some(rows) = coverage.rows() {
-                    self.complete(rows);
-                }
-                Ok(work)
-            }
-            Phase::Done => Ok(0),
-        }
-    }
-
-    fn check_structure(&mut self) -> Result<(), Error> {
-        let head = self.meta.head();
-        let Some(&head_index) = self.by_hash.get(&head) else {
-            return invalid("head is not a member");
-        };
-        let head_depth = depth(&head);
-        let fragment = match &self.meta.id {
-            ItemId::Fragment(range) => Some(&range.boundary),
-            ItemId::Commit(_) => None,
-        };
-        for member in &self.meta.members {
-            for parent in &member.parents {
-                if let ParentRef::External(h) = parent {
-                    if self.by_hash.contains_key(h) {
-                        return invalid("external parent is a member");
-                    }
-                    if let Some(boundary) = fragment
-                        && !boundary.contains(h)
-                        && depth(h) >= head_depth
-                    {
-                        return invalid("deep external parent is not a boundary");
-                    }
-                }
-            }
-        }
-        // Every member must be an ancestor of (or equal to) the head.
-        if reach(&self.meta, [head_index], |_| ()) != self.meta.len() {
-            return invalid("member unreachable from head");
-        }
-        Ok(())
-    }
-
-    fn complete(&mut self, evidence: Vec<usize>) {
-        let external = self
-            .meta
-            .members
+    fn item(signers: &[u8], own: bool) -> (Arc<BundleMeta>, Vec<u8>, CommitHash) {
+        let payload = b"frozen canonical member".to_vec();
+        let primary = SigningKey::from_bytes(&[13; 32]);
+        let author = Author::from(&primary);
+        let history = crate::History::new();
+        let mut builder = history.begin_commit(author, vec![]).unwrap();
+        builder.update(&payload);
+        let hash = builder.finish().hash;
+        let evidence = signers
             .iter()
-            .flat_map(|m| &m.parents)
-            .filter_map(|p| match p {
-                ParentRef::External(h) => Some(*h),
-                ParentRef::Member(_) => None,
+            .map(|&n| {
+                let key = if own && n == 0 {
+                    primary.clone()
+                } else {
+                    SigningKey::from_bytes(&[n + 20; 32])
+                };
+                Evidence {
+                    author: Author::from(&key),
+                    member: 0,
+                    signature: Signature::from(key.sign(hash.as_bytes())),
+                }
             })
             .collect();
-        self.result = Some(Arc::new(Verified {
-            meta: Arc::clone(&self.meta),
-            hashes: std::mem::take(&mut self.hashes),
-            external,
-            evidence,
-        }));
-        self.by_hash = BTreeMap::new();
-        self.phase = Phase::Done;
+        (
+            Arc::new(BundleMeta {
+                id: ItemId::Commit(hash),
+                members: vec![MemberShape {
+                    author,
+                    parents: vec![],
+                }],
+                evidence,
+            }),
+            payload,
+            hash,
+        )
+    }
+    #[test]
+    fn native_post_member_calls_freeze_inputs_filter_rows_and_keep_completed_result() {
+        let (meta, payload, hash) = item(&[0, 0, 1], true);
+        let mut verifier = Verifier::new(Arc::clone(&meta), &Limits::default()).unwrap();
+        verifier.update(&payload[..3]).unwrap();
+        verifier.update(&payload[3..]).unwrap();
+        verifier.end_member().unwrap();
+        assert_eq!(verifier.members_ended(), 1);
+        assert!(verifier.result().is_none());
+        assert_eq!(verifier.finish(0), Ok(1));
+        for _ in 0..3 {
+            assert_eq!(
+                verifier.finish(0),
+                Ok(crate::verified::signature_rows::SIGNATURE_COST)
+            );
+            assert_eq!(verifier.hashes_for_test().as_slice(), &[hash]);
+            assert!(verifier.result().is_none());
+            assert!(Arc::ptr_eq(verifier.meta(), &meta));
+        }
+        assert_eq!(verifier.finish(0), Ok(1));
+        assert_eq!(verifier.members_ended(), 0);
+        let value = Arc::clone(verifier.result().unwrap());
+        assert!(Arc::ptr_eq(&value.meta, &meta));
+        assert_eq!(value.hashes.as_slice(), &[hash]);
+        assert_eq!(value.evidence, vec![0]);
+        assert!(value.external.is_empty());
+        assert!(value.dependencies().is_empty());
+        let selected = value.selected_signatures();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].author, meta.evidence[0].author);
+        assert_eq!(selected[0].commit, hash);
+        assert_eq!(selected[0].signature, meta.evidence[0].signature);
+        for budget in [0, 1, usize::MAX] {
+            assert_eq!(verifier.finish(budget), Ok(0));
+            assert!(Arc::ptr_eq(verifier.result().unwrap(), &value));
+            assert!(verifier.hashes_for_test().as_slice().is_empty());
+        }
+    }
+    #[test]
+    fn valid_irrelevant_signature_does_not_create_a_completed_result() {
+        let (meta, payload, hash) = item(&[1], false);
+        let author = meta.members[0].author;
+        let mut verifier = Verifier::new(Arc::clone(&meta), &Limits::default()).unwrap();
+        verifier.update(&payload).unwrap();
+        verifier.end_member().unwrap();
+        assert_eq!(verifier.finish(0), Ok(1));
+        assert_eq!(
+            verifier.finish(0),
+            Ok(crate::verified::signature_rows::SIGNATURE_COST)
+        );
+        assert_eq!(
+            verifier.finish(0),
+            Err(Error::MissingSignature { author, member: 0 })
+        );
+        assert!(verifier.result().is_none());
+        assert_eq!(verifier.hashes_for_test().as_slice(), &[hash]);
+        assert!(Arc::ptr_eq(verifier.meta(), &meta));
+        // As before, a coverage error terminates this attempt. Do not retry the
+        // private coverage cursor and pretend that its next suffix is certified.
+    }
+    #[test]
+    fn member_structure_gate_still_precedes_shared_evidence_entry() {
+        let (meta, payload, hash) = item(&[0], true);
+        let mut wrong = (*meta).clone();
+        wrong.id = ItemId::Commit(CommitHash::from([0; 32]));
+        let mut verifier = Verifier::new(Arc::new(wrong), &Limits::default()).unwrap();
+        verifier.update(&payload).unwrap();
+        verifier.end_member().unwrap();
+        assert_eq!(verifier.hashes_for_test().as_slice(), &[hash]);
+        assert_eq!(
+            verifier.finish(0),
+            Err(Error::InvalidItem("head is not a member"))
+        );
+        assert!(verifier.result().is_none());
+        assert_eq!(verifier.members_ended(), 1);
+    }
+}
+
+#[cfg(test)]
+mod stream_wrapper_tests {
+    use super::*;
+    use crate::meta::Evidence;
+    use crate::{Author, FragmentRange, MemberShape, Signature};
+    use ed25519_dalek::{Signer, SigningKey};
+
+    #[test]
+    fn arbitrary_empty_and_split_chunks_preserve_identity_and_protocol_refusals() {
+        let signer = SigningKey::from_bytes(&[31; 32]);
+        let author = Author::from(&signer);
+        for payload in [&b""[..], &b"canonical chunks across boundaries"[..]] {
+            let history = crate::History::new();
+            let mut build = history.begin_commit(author, vec![]).unwrap();
+            build.update(payload);
+            let hash = build.finish().hash;
+            let meta = Arc::new(BundleMeta {
+                id: ItemId::Commit(hash),
+                members: vec![MemberShape {
+                    author,
+                    parents: vec![],
+                }],
+                evidence: vec![Evidence {
+                    author,
+                    member: 0,
+                    signature: Signature::from(signer.sign(hash.as_bytes())),
+                }],
+            });
+            for cut in 0..=payload.len() {
+                let mut verifier = Verifier::new(Arc::clone(&meta), &Limits::default()).unwrap();
+                verifier.update(&[]).unwrap();
+                verifier.update(&payload[..cut]).unwrap();
+                assert_eq!(
+                    verifier.finish(0),
+                    Err(Error::Protocol("decoder finished before every member"))
+                );
+                assert!(verifier.result().is_none());
+                assert_eq!(verifier.members_ended(), 0);
+                verifier.update(&[]).unwrap();
+                verifier.update(&payload[cut..]).unwrap();
+                verifier.end_member().unwrap();
+                assert_eq!(verifier.hashes_for_test().as_slice(), &[hash]);
+                assert_eq!(
+                    verifier.update(b"late"),
+                    Err(Error::Protocol("canonical bytes after the last member"))
+                );
+                assert_eq!(
+                    verifier.end_member(),
+                    Err(Error::Protocol("more member boundaries than members"))
+                );
+                assert_eq!(verifier.finish(0), Ok(1));
+                assert_eq!(
+                    verifier.update(&[]),
+                    Err(Error::Protocol("canonical bytes after the last member"))
+                );
+                assert_eq!(
+                    verifier.end_member(),
+                    Err(Error::Protocol("more member boundaries than members"))
+                );
+                for _ in 0..10 {
+                    verifier.finish(0).unwrap();
+                    if verifier.result().is_some() {
+                        break;
+                    }
+                }
+                let value = Arc::clone(verifier.result().unwrap());
+                assert_eq!(value.hashes.as_slice(), &[hash]);
+                assert_eq!(value.evidence, vec![0]);
+                assert_eq!(verifier.finish(usize::MAX), Ok(0));
+                assert!(Arc::ptr_eq(&value, verifier.result().unwrap()));
+                assert_eq!(
+                    verifier.update(b"done"),
+                    Err(Error::Protocol("canonical bytes after the last member"))
+                );
+            }
+        }
+    }
+    #[test]
+    fn duplicate_finalization_resets_pending_bytes_without_refunding_accepted_charge() {
+        let author = Author::from(&SigningKey::from_bytes(&[32; 32]));
+        let meta = Arc::new(BundleMeta {
+            id: ItemId::Fragment(FragmentRange {
+                head: CommitHash::from([0; 32]),
+                boundary: BTreeSet::new(),
+            }),
+            members: vec![
+                MemberShape {
+                    author,
+                    parents: vec![],
+                },
+                MemberShape {
+                    author,
+                    parents: vec![],
+                },
+            ],
+            evidence: vec![],
+        });
+        let mut limits = Limits::default();
+        limits.max_canonical_bytes = 3;
+        let mut verifier = Verifier::new(meta, &limits).unwrap();
+        verifier.update(b"x").unwrap();
+        verifier.end_member().unwrap();
+        let first = verifier.hashes_for_test().as_slice()[0];
+        verifier.update(b"x").unwrap();
+        assert_eq!(
+            verifier.end_member(),
+            Err(Error::InvalidItem("duplicate member"))
+        );
+        assert_eq!(verifier.members_ended(), 1);
+        assert_eq!(verifier.hashes_for_test().as_slice(), &[first]);
+        assert_eq!(verifier.update(b"yz"), Err(Error::Limit("canonical bytes")));
+        verifier.update(b"z").unwrap();
+        verifier.end_member().unwrap();
+        let history = crate::History::new();
+        let mut build = history.begin_commit(author, vec![]).unwrap();
+        build.update(b"z");
+        let second = build.finish().hash;
+        assert_eq!(verifier.hashes_for_test().as_slice(), &[first, second]);
+        assert!(verifier.result().is_none());
+    }
+    #[test]
+    fn ordered_repeated_internal_external_parents_and_member_authors_bind_stream_hashes() {
+        let a = Author::from(&SigningKey::from_bytes(&[33; 32]));
+        let b = Author::from(&SigningKey::from_bytes(&[34; 32]));
+        let external = CommitHash::from([9; 32]);
+        let meta = Arc::new(BundleMeta {
+            id: ItemId::Fragment(FragmentRange {
+                head: CommitHash::from([0; 32]),
+                boundary: BTreeSet::new(),
+            }),
+            members: vec![
+                MemberShape {
+                    author: a,
+                    parents: vec![],
+                },
+                MemberShape {
+                    author: b,
+                    parents: vec![
+                        ParentRef::Member(0),
+                        ParentRef::External(external),
+                        ParentRef::Member(0),
+                    ],
+                },
+            ],
+            evidence: vec![],
+        });
+        let mut verifier = Verifier::new(meta, &Limits::default()).unwrap();
+        verifier.update(b"root").unwrap();
+        verifier.end_member().unwrap();
+        let root =
+            crate::meta::commit_hash(std::iter::empty(), &a, blake3::hash(b"root").as_bytes());
+        verifier.update(b"child").unwrap();
+        verifier.update(b"-bytes").unwrap();
+        verifier.end_member().unwrap();
+        let parents = [root, external, root];
+        let child =
+            crate::meta::commit_hash(parents.iter(), &b, blake3::hash(b"child-bytes").as_bytes());
+        assert_eq!(verifier.hashes_for_test().as_slice(), &[root, child]);
     }
 }

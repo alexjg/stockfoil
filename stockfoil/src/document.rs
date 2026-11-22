@@ -1,39 +1,16 @@
 use crate::{
-    Author, Bytes, Codec, CommitHash, DecodeStatus, Draft, Error, ExportCursor, ExportPlan,
-    ExportedItem, Heads, History, ItemId, Ledger, Limits, Next, PayloadId, Received, Reply,
-    Request, Signature, Signed, Signer, WritePermissions,
+    Author, Bytes, Codec, CommitHash, Draft, Error, ExportCursor, ExportPlan, ExportedItem, Heads,
+    Ledger, Limits, Received, Signature, Signed, Signer, WritePermissions,
 };
-use std::collections::HashMap;
 
-struct Staged {
-    id: ItemId,
-    hashes: Vec<CommitHash>,
-    members: Vec<Bytes>,
-    references: usize,
-}
-
-/// A ledger with canonical payloads in memory and a pure bundle codec.
-///
-/// Nothing does I/O or awaits: this is the small-document path. For storage
-/// elsewhere use [`Ledger`] directly, assigning payload IDs as bytes stream
-/// through caller-controlled buffers. Graph queries and advanced operations
-/// remain available through [`ledger`](Self::ledger).
-pub struct Document<C: Codec> {
-    ledger: Ledger,
-    codec: C,
-    payloads: Vec<Bytes>,
-    index: HashMap<CommitHash, PayloadId>,
-    staged: HashMap<u64, Staged>,
-}
+use crate::ledger::public_export_error;
+pub use crate::verified::document::Document;
+use crate::verified::document_export::DocumentExportError;
+use crate::verified::document_receive::MemoryDecoder;
 impl<C: Codec> Document<C> {
     pub fn new(codec: C, author: Author) -> Self {
-        Self {
-            ledger: Ledger::new(codec.format().clone(), author),
-            codec,
-            payloads: Vec::new(),
-            index: HashMap::new(),
-            staged: HashMap::new(),
-        }
+        let format = codec.format().clone();
+        Self::empty_with_format(codec, format, author)
     }
     pub fn with_permissions(mut self, permissions: WritePermissions) -> Self {
         self.ledger.set_permissions(permissions);
@@ -47,9 +24,6 @@ impl<C: Codec> Document<C> {
         self.ledger = self.ledger.with_max_parked(max);
         self
     }
-    pub fn ledger(&self) -> &Ledger {
-        &self.ledger
-    }
     /// Primarily for policy and queries. Raw commits/admissions bypass the
     /// payload table: use document methods for operations involving bytes.
     pub fn ledger_mut(&mut self) -> &mut Ledger {
@@ -60,9 +34,6 @@ impl<C: Codec> Document<C> {
     }
     pub fn author(&self) -> Author {
         self.ledger.author()
-    }
-    pub fn history(&self) -> &History {
-        self.ledger.history()
     }
     pub fn heads(&self, which: Heads) -> Vec<CommitHash> {
         self.ledger.heads(which)
@@ -79,22 +50,6 @@ impl<C: Codec> Document<C> {
     pub fn has_drafts(&self) -> bool {
         self.ledger.has_drafts()
     }
-    pub fn commit(
-        &mut self,
-        canonical: impl Into<Bytes>,
-        parents: Option<Vec<CommitHash>>,
-    ) -> Result<Draft, Error> {
-        let bytes = canonical.into();
-        let mut builder = self.ledger.begin_commit(parents)?;
-        builder.update(&bytes);
-        let prepared = builder.finish();
-        let id = *self.index.entry(prepared.hash).or_insert_with(|| {
-            let id = self.payloads.len() as PayloadId;
-            self.payloads.push(bytes);
-            id
-        });
-        self.ledger.commit(prepared, id)
-    }
     pub fn payload(&self, hash: &CommitHash) -> Result<Bytes, Error> {
         let id = self
             .ledger
@@ -102,150 +57,20 @@ impl<C: Codec> Document<C> {
             .ok_or(Error::UnknownCommit(*hash))?;
         self.payload_by_id(id)
     }
-    pub(crate) fn payload_by_id(&self, id: PayloadId) -> Result<Bytes, Error> {
-        self.payloads
-            .get(id as usize)
-            .cloned()
-            .ok_or_else(|| Error::Storage("unknown in-memory payload ID".into()))
-    }
     pub fn sign_drafts(&mut self, signer: &impl Signer) -> Result<Signed, Error> {
-        let mut stager = DocumentStager {
-            payloads: &mut self.payloads,
-            index: &mut self.index,
-            staged: &mut self.staged,
-        };
-        self.ledger.sign_drafts_staged(signer, &mut stager)
+        self.sign_drafts_checked(signer)
     }
     pub fn attach_signature(
         &mut self,
         draft: &Draft,
         signature: Signature,
     ) -> Result<Signed, Error> {
-        let mut stager = DocumentStager {
-            payloads: &mut self.payloads,
-            index: &mut self.index,
-            staged: &mut self.staged,
-        };
-        self.ledger
-            .attach_signature_staged(draft, signature, &mut stager)
+        self.attach_signature_checked(draft, signature)
     }
     /// Verify, admit or park one item. Staging is shared for identical duplicate
     /// parked copies; admission, failure and eviction release their staging references.
     pub fn receive(&mut self, item: &[u8]) -> Result<Received, Error> {
-        let mut op = self.ledger.begin_memory_receive(item.len());
-        let mut members: Option<Vec<Bytes>> = None;
-        let (mut member, mut offset) = (0usize, 0usize);
-        loop {
-            match op.next() {
-                Next::Continue => continue,
-                Next::NeedHistory => break,
-                Next::Failed(e) => return Err(e.clone()),
-                Next::Request(..) | Next::AwaitReply => {}
-                _ => return Err(Error::Protocol("unexpected in-memory verification state")),
-            }
-            let (ticket, request) = op
-                .request()
-                .ok_or(Error::Protocol("missing admission request"))?;
-            match request {
-                Request::Read { offset, max } => {
-                    let start = usize::try_from(offset)
-                        .unwrap_or(usize::MAX)
-                        .min(item.len());
-                    let end = start.saturating_add(max).min(item.len());
-                    op.reply(
-                        ticket,
-                        Reply::Read {
-                            bytes: &item[start..end],
-                            eof: end == item.len(),
-                        },
-                    )
-                    .map_err(crate::ledger::reply_error)?;
-                }
-                Request::Decode {
-                    meta,
-                    input,
-                    capacity,
-                    ..
-                } => {
-                    let input_len = input.len();
-                    let first = members.is_none();
-                    if first {
-                        let decoded = self
-                            .codec
-                            .decode(meta, input)
-                            .map_err(|e| Error::Codec(e.to_string()))?;
-                        if decoded.len() != meta.len() {
-                            return Err(Error::Codec("wrong number of decoded members".into()));
-                        }
-                        members = Some(decoded);
-                    }
-                    let decoded = members.as_ref().unwrap();
-                    let consumed = if first { input_len } else { 0 };
-                    let (output, status) = if member < decoded.len() {
-                        let end = offset.saturating_add(capacity).min(decoded[member].len());
-                        let output = &decoded[member][offset..end];
-                        let status = if end == decoded[member].len() {
-                            DecodeStatus::EndMember
-                        } else {
-                            DecodeStatus::Working
-                        };
-                        if status == DecodeStatus::EndMember {
-                            member += 1;
-                            offset = 0;
-                        } else {
-                            offset = end;
-                        }
-                        (output, status)
-                    } else {
-                        (&[][..], DecodeStatus::Finished)
-                    };
-                    op.reply(
-                        ticket,
-                        Reply::Decoded {
-                            consumed,
-                            output,
-                            status,
-                        },
-                    )
-                    .map_err(crate::ledger::reply_error)?;
-                }
-                Request::Bind { .. } => {
-                    return Err(Error::Protocol("verification attempted to bind"));
-                }
-            }
-        }
-        let id = op.meta().unwrap().id.clone();
-        let token = self.stage(id, op.members().unwrap(), members.unwrap_or_default())?;
-        let mut stager = DocumentStager {
-            payloads: &mut self.payloads,
-            index: &mut self.index,
-            staged: &mut self.staged,
-        };
-        self.ledger.admit_staged(op, Some(token), &mut stager)
-    }
-    fn stage(
-        &mut self,
-        id: ItemId,
-        hashes: &[CommitHash],
-        members: Vec<Bytes>,
-    ) -> Result<u64, Error> {
-        if let Some((&token, entry)) = self.staged.iter_mut().find(|(_, entry)| {
-            entry.id == id && entry.hashes.as_slice() == hashes && entry.members == members
-        }) {
-            entry.references += 1;
-            return Ok(token);
-        }
-        let token = crate::admission::next_ticket().ok_or(Error::Exhausted("request tickets"))?;
-        self.staged.insert(
-            token,
-            Staged {
-                id,
-                hashes: hashes.to_vec(),
-                members,
-                references: 1,
-            },
-        );
-        Ok(token)
+        self.receive_checked(item)
     }
     /// Encode from an owned plan with only a short borrow of the document.
     /// The caller can then await storage/network I/O and keep editing before
@@ -255,21 +80,15 @@ impl<C: Codec> Document<C> {
         plan: &ExportPlan,
         index: usize,
     ) -> Result<(ExportedItem, Vec<u8>), Error> {
-        let item = self.ledger.export_item(plan, index)?;
-        let members = item
-            .members
-            .iter()
-            .map(|(_, id)| self.payload_by_id(*id))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut bytes = item.header.clone();
-        bytes.extend(
-            self.codec
-                .encode(&item.meta, &members)
-                .map_err(|e| Error::Codec(e.to_string()))?,
-        );
-        Ok((item, bytes))
+        match self.export_item_checked(plan, index) {
+            Ok((export, bytes)) => Ok((export.item, bytes)),
+            Err(DocumentExportError::Envelope(error)) => Err(public_export_error(error)),
+            Err(DocumentExportError::Payload(error)) => Err(error),
+            Err(DocumentExportError::Codec(error)) => Err(Error::Codec(error.to_string())),
+        }
     }
 
+    /// Plan an incrementally replayable export. See [`crate::History::export`].
     pub fn export(&self, cursor: &ExportCursor) -> Export<'_, C> {
         Export {
             document: self,
@@ -277,46 +96,9 @@ impl<C: Codec> Document<C> {
         }
     }
 }
-struct DocumentStager<'a> {
-    payloads: &'a mut Vec<Bytes>,
-    index: &'a mut HashMap<CommitHash, PayloadId>,
-    staged: &'a mut HashMap<u64, Staged>,
-}
-impl crate::ledger::StagedBind for DocumentStager<'_> {
-    fn bind(
-        &mut self,
-        token: Option<u64>,
-        _item: &ItemId,
-        hashes: &[CommitHash],
-    ) -> Vec<PayloadId> {
-        let staged = self
-            .staged
-            .get(&token.expect("verified member staging"))
-            .expect("verified member staging");
-        debug_assert_eq!(staged.hashes.as_slice(), hashes);
-        debug_assert_eq!(staged.members.len(), hashes.len());
-        hashes
-            .iter()
-            .zip(&staged.members)
-            .map(|(hash, bytes)| {
-                *self.index.entry(*hash).or_insert_with(|| {
-                    let id = self.payloads.len() as PayloadId;
-                    self.payloads.push(bytes.clone());
-                    id
-                })
-            })
-            .collect()
-    }
-    fn release(&mut self, token: Option<u64>) {
-        let Some(token) = token else {
-            return;
-        };
-        if let Some(staged) = self.staged.get_mut(&token) {
-            staged.references -= 1;
-            if staged.references == 0 {
-                self.staged.remove(&token);
-            }
-        }
+impl<C: Codec> MemoryDecoder for C {
+    fn decode(&self, meta: &crate::BundleMeta, input: &[u8]) -> Result<Vec<Bytes>, Error> {
+        Codec::decode(self, meta, input).map_err(|error| Error::Codec(error.to_string()))
     }
 }
 
@@ -354,10 +136,43 @@ impl<C: Codec> Export<'_, C> {
 mod tests {
     use super::*;
     use crate::meta::Evidence;
-    use crate::{Concatenated, FormatId, FragmentRange, MemberShape, ParentRef};
+    use crate::{Concatenated, FormatId, FragmentRange, ItemId, MemberShape, ParentRef};
     use ed25519_dalek::SigningKey;
     use std::collections::BTreeSet;
     use std::sync::Arc;
+
+    #[test]
+    fn codec_bytes_must_authenticate_before_staging() {
+        struct WrongBytes(FormatId);
+        impl Codec for WrongBytes {
+            type Error = &'static str;
+            fn format(&self) -> &FormatId {
+                &self.0
+            }
+            fn encode(&self, _: &crate::BundleMeta, _: &[Bytes]) -> Result<Vec<u8>, Self::Error> {
+                Err("decode-only test codec")
+            }
+            fn decode(&self, _: &crate::BundleMeta, _: &[u8]) -> Result<Vec<Bytes>, Self::Error> {
+                // The correct member count, but not the bytes that were signed.
+                Ok(vec![Bytes::from(&b"wrong canonical bytes"[..])])
+            }
+        }
+        let key = SigningKey::from_bytes(&[1; 32]);
+        let format = FormatId::new("test/codec-authentication").unwrap();
+        let author = Author::from(&key);
+        let mut sender = Document::new(Concatenated::new(format.clone()), author);
+        sender.commit(&b"original bytes"[..], None).unwrap();
+        sender.sign_drafts(&key).unwrap();
+        let item = sender.export(&ExportCursor::new()).item(0).unwrap().1;
+
+        let mut receiver = Document::new(WrongBytes(format), author);
+        let epoch = receiver.history().epoch();
+        assert!(receiver.receive(&item).is_err());
+        assert_eq!(receiver.history().epoch(), epoch);
+        assert!(receiver.history().is_empty());
+        assert!(receiver.storage.staged.is_empty());
+        assert!(receiver.storage.payloads.is_empty());
+    }
 
     #[test]
     fn failed_parked_placement_does_not_hide_successful_receipts_or_leak_staging() {
@@ -404,7 +219,7 @@ mod tests {
             receiver.receive(&bad).unwrap(),
             Received::Waiting(base.hash)
         );
-        assert_eq!(receiver.staged.len(), 1);
+        assert_eq!(receiver.storage.staged.len(), 1);
         let Received::Admitted {
             items,
             delivered,
@@ -416,8 +231,8 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(delivered, [base.hash]);
         assert_eq!(failed, [(id, Error::InvalidPlacement)]);
-        assert!(receiver.staged.is_empty());
-        assert_eq!(receiver.payloads.len(), 1);
+        assert!(receiver.storage.staged.is_empty());
+        assert_eq!(receiver.storage.payloads.len(), 1);
         assert!(!receiver.ledger().contains(&hash));
     }
 
@@ -442,15 +257,78 @@ mod tests {
         for _ in 0..10 {
             receiver.receive(&items[1]).unwrap();
         }
-        assert_eq!(receiver.staged.len(), 1);
-        assert_eq!(receiver.staged.values().next().unwrap().references, 1);
-        assert!(receiver.payloads.is_empty());
+        assert_eq!(receiver.storage.staged.len(), 1);
+        assert_eq!(
+            receiver.storage.staged.values().next().unwrap().references,
+            1
+        );
+        assert!(receiver.storage.payloads.is_empty());
         receiver.receive(&items[0]).unwrap();
-        assert!(receiver.staged.is_empty());
-        assert_eq!(receiver.payloads.len(), 2);
-        let weak: Vec<_> = receiver.payloads.iter().map(Arc::downgrade).collect();
+        assert!(receiver.storage.staged.is_empty());
+        assert_eq!(receiver.storage.payloads.len(), 2);
+        let weak: Vec<_> = receiver
+            .storage
+            .payloads
+            .iter()
+            .map(Arc::downgrade)
+            .collect();
         drop(receiver);
         assert!(weak.iter().all(|w| w.upgrade().is_none()));
+    }
+
+    #[test]
+    fn signing_releases_all_copies_sharing_a_parked_stage() {
+        let key = SigningKey::from_bytes(&[1; 32]);
+        let author = Author::from(&key);
+        let format = FormatId::new("test/signing-shared-stage").unwrap();
+        let mut sender = Document::new(Concatenated::new(format.clone()), author);
+        let base = sender.commit(&b"base"[..], None).unwrap();
+        sender.sign_drafts(&key).unwrap();
+        let cursor = {
+            let mut export = sender.export(&ExportCursor::new());
+            export.acknowledge(0).unwrap();
+            export.cursor()
+        };
+        let child = sender.commit(&b"child"[..], None).unwrap();
+        sender.sign_drafts(&key).unwrap();
+        let item = sender.export(&cursor).item(0).unwrap().1;
+
+        for bulk in [false, true] {
+            let mut receiver = Document::new(Concatenated::new(format.clone()), author);
+            let draft = receiver.commit(&b"base"[..], None).unwrap();
+            assert_eq!(draft.hash, base.hash);
+            let base_handle = receiver.ledger().payload_id(&base.hash).unwrap();
+            for _ in 0..2 {
+                assert_eq!(
+                    receiver.receive(&item).unwrap(),
+                    Received::Waiting(base.hash)
+                );
+            }
+            assert_eq!(receiver.ledger().parked(), 2);
+            assert_eq!(receiver.storage.staged.len(), 1);
+            assert_eq!(
+                receiver.storage.staged.values().next().unwrap().references,
+                2
+            );
+            assert_eq!(receiver.storage.payloads.len(), 1);
+
+            let signed = if bulk {
+                receiver.sign_drafts(&key).unwrap()
+            } else {
+                let signature = ed25519_dalek::Signer::sign(&key, draft.signing_bytes());
+                receiver
+                    .attach_signature(&draft, Signature::from(signature))
+                    .unwrap()
+            };
+            assert_eq!(signed.admitted, [base.hash]);
+            assert_eq!(signed.released.len(), 2);
+            assert!(signed.failed.is_empty());
+            assert_eq!(receiver.ledger().parked(), 0);
+            assert!(receiver.storage.staged.is_empty());
+            assert_eq!(receiver.ledger().payload_id(&base.hash), Some(base_handle));
+            assert_eq!(receiver.storage.payloads.len(), 2);
+            assert_eq!(receiver.payload(&child.hash).unwrap().as_ref(), b"child");
+        }
     }
 
     fn commit_at_depth(
@@ -572,7 +450,7 @@ mod tests {
             receiver.receive(&real_item).unwrap(),
             Received::Waiting(_)
         ));
-        assert_eq!(receiver.staged.len(), 3);
+        assert_eq!(receiver.storage.staged.len(), 3);
 
         let Received::Admitted { failed, .. } = receiver.receive(&base_item).unwrap() else {
             panic!("expected admission");
@@ -584,7 +462,7 @@ mod tests {
                 (id.clone(), Error::InvalidPlacement),
             ]
         );
-        assert!(receiver.staged.is_empty());
+        assert!(receiver.storage.staged.is_empty());
         assert_eq!(receiver.payload(&m_left).unwrap(), left_bytes);
         assert_eq!(receiver.payload(&b0).unwrap(), b0_bytes);
         assert_eq!(receiver.payload(&m_right).unwrap(), right_bytes);
@@ -600,12 +478,12 @@ mod tests {
             bounded.receive(&real_item).unwrap(),
             Received::Evicted { evicted, .. } if evicted == id
         ));
-        assert_eq!(bounded.staged.len(), 1);
+        assert_eq!(bounded.storage.staged.len(), 1);
         let Received::Admitted { failed, .. } = bounded.receive(&base_item).unwrap() else {
             panic!("expected admission");
         };
         assert!(failed.is_empty());
-        assert!(bounded.staged.is_empty());
+        assert!(bounded.storage.staged.is_empty());
         assert_eq!(bounded.payload(&m_right).unwrap(), right_bytes);
         assert_eq!(bounded.payload(&head).unwrap(), head_bytes);
     }

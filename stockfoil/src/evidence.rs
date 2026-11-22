@@ -1,24 +1,10 @@
 //! Signature evidence: Ed25519 checks over commit hashes, and the rule that every
 //! member of a bundle is covered by a signature of its own author.
-use crate::{Author, BundleMeta, CommitHash, Error, ParentRef};
+use crate::{Author, BundleMeta, ParentRef};
+#[cfg(test)]
 use std::collections::BTreeSet;
 
-pub(crate) fn verify_signature(
-    author: &Author,
-    hash: &CommitHash,
-    signature: &crate::Signature,
-) -> Result<(), Error> {
-    let key = ed25519_dalek::VerifyingKey::from_bytes(author.as_array())
-        .map_err(|_| Error::InvalidPublicKey(*author))?;
-    key.verify_strict(
-        hash.as_bytes(),
-        &ed25519_dalek::Signature::from(<[u8; 64]>::from(*signature)),
-    )
-    .map_err(|_| Error::InvalidSignature {
-        author: *author,
-        member: 0,
-    })
-}
+pub(crate) use crate::verified::signature_check::verify_signature;
 
 /// Visit members reachable from `starts` through internal parent edges, once
 /// each. Returns how many were visited.
@@ -51,125 +37,20 @@ pub(crate) fn reach(
 /// another by the same signer, signers who author no member) are left out.
 /// Fails with an uncovered `(author, member)`.
 pub(crate) fn coverage(meta: &BundleMeta) -> Result<Vec<usize>, (Author, usize)> {
-    let mut coverage = Coverage::new(meta);
-    loop {
-        coverage.step(meta, usize::MAX)?;
-        if let Some(rows) = coverage.rows() {
-            return Ok(rows);
-        }
-    }
+    crate::verified::coverage_output::cover(&meta.members, &meta.evidence)
 }
 
-/// [`coverage`] in steps of bounded work.
-///
-/// Members are ordered parents first, so one pass from the last member to the
-/// first carries a bit per author from each signature down to its ancestors.
-/// Each pass handles 64 member authors, so the work is about the bundle's
-/// members and parent edges for every 64 of them, whatever the shape.
-pub(crate) struct Coverage {
-    /// Distinct member authors, and each member's index into them.
-    authors: Vec<Author>,
-    author_of: Vec<usize>,
-    /// Rows by member authors as `(author, target, row)`, ordered by pass, then
-    /// target from last to first.
-    rows: Vec<(usize, usize, usize)>,
-    next_row: usize,
-    pass: usize,
-    /// The current pass has `0..remaining` left to visit.
-    remaining: usize,
-    masks: Vec<u64>,
-    needed: Vec<usize>,
-}
+pub(crate) use crate::verified::coverage_index::Coverage;
 
 impl Coverage {
     pub fn new(meta: &BundleMeta) -> Self {
-        let authors: Vec<Author> = meta
-            .members
-            .iter()
-            .map(|m| m.author)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let index = |author: &Author| authors.binary_search(author).ok();
-        let author_of = meta
-            .members
-            .iter()
-            .map(|m| index(&m.author).unwrap())
-            .collect();
-        let mut rows: Vec<_> = meta
-            .evidence
-            .iter()
-            .enumerate()
-            .filter_map(|(row, e)| Some((index(&e.author)?, e.member, row)))
-            .collect();
-        rows.sort_unstable_by_key(|&(author, target, row)| {
-            (author / 64, std::cmp::Reverse(target), row)
-        });
-        Self {
-            authors,
-            author_of,
-            rows,
-            next_row: 0,
-            pass: 0,
-            remaining: meta.len(),
-            masks: vec![0; meta.len()],
-            needed: Vec::new(),
-        }
+        Self::from_members(&meta.members, &meta.evidence)
     }
 
     /// Do about `budget` units of work, one per member and parent edge
     /// visited, and return the work done.
     pub fn step(&mut self, meta: &BundleMeta, budget: usize) -> Result<usize, (Author, usize)> {
-        let mut work = 0;
-        while self.pass < self.passes() {
-            while self.remaining > 0 {
-                if work > 0 && work >= budget {
-                    return Ok(work);
-                }
-                self.remaining -= 1;
-                let member = self.remaining;
-                // Read once per pass, so clearing it leaves the masks zeroed
-                // for the next.
-                let mut mask = std::mem::take(&mut self.masks[member]);
-                while let Some(&(author, target, row)) = self.rows.get(self.next_row)
-                    && author / 64 == self.pass
-                    && target == member
-                {
-                    let bit = 1 << (author % 64);
-                    if mask & bit == 0 {
-                        mask |= bit;
-                        self.needed.push(row);
-                    }
-                    self.next_row += 1;
-                }
-                let author = self.author_of[member];
-                if author / 64 == self.pass && mask & (1 << (author % 64)) == 0 {
-                    return Err((self.authors[author], member));
-                }
-                let parents = &meta.members[member].parents;
-                for parent in parents {
-                    if let ParentRef::Member(j) = parent {
-                        self.masks[*j] |= mask;
-                    }
-                }
-                work += 1 + parents.len();
-            }
-            self.pass += 1;
-            self.remaining = meta.len();
-        }
-        Ok(work)
-    }
-
-    /// After the last pass, the rows that cover the bundle (taken once).
-    pub fn rows(&mut self) -> Option<Vec<usize>> {
-        (self.pass == self.passes()).then(|| {
-            self.needed.sort_unstable();
-            std::mem::take(&mut self.needed)
-        })
-    }
-
-    fn passes(&self) -> usize {
-        self.authors.len().div_ceil(64)
+        self.step_members(&meta.members, budget)
     }
 }
 
@@ -177,7 +58,118 @@ impl Coverage {
 mod tests {
     use super::*;
     use crate::meta::Evidence;
-    use crate::{ItemId, MemberShape, Signature};
+    use crate::{CommitHash, ItemId, MemberShape, Signature};
+
+    fn oracle_member(meta: &BundleMeta, rows: &[usize], member: usize) -> bool {
+        rows.iter().any(|&r| {
+            let row = &meta.evidence[r];
+            if row.author != meta.members[member].author {
+                return false;
+            }
+            let mut seen = vec![false; meta.len()];
+            let mut stack = vec![row.member];
+            while let Some(n) = stack.pop() {
+                if seen[n] {
+                    continue;
+                }
+                seen[n] = true;
+                if n == member {
+                    return true;
+                }
+                for p in &meta.members[n].parents {
+                    if let ParentRef::Member(p) = p {
+                        stack.push(*p);
+                    }
+                }
+            }
+            false
+        })
+    }
+
+    #[test]
+    fn native_passes_and_retained_rows_match_an_independent_per_author_dfs_oracle() {
+        let authors = [
+            Author::try_from(&[1u8; 32][..]).unwrap(),
+            Author::try_from(&[2u8; 32][..]).unwrap(),
+            Author::try_from(&[3u8; 32][..]).unwrap(),
+        ];
+        let mut state = 0x76543210u64;
+        for case in 0..120 {
+            let mut next = || {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                state as usize
+            };
+            let n = 16;
+            let members = (0..n)
+                .map(|i| MemberShape {
+                    author: authors[next() % 3],
+                    parents: if i == 0 {
+                        vec![]
+                    } else {
+                        let p = next() % i;
+                        vec![
+                            ParentRef::Member(p),
+                            ParentRef::Member(next() % i),
+                            ParentRef::Member(p),
+                            ParentRef::External(CommitHash::from([9; 32])),
+                        ]
+                    },
+                })
+                .collect::<Vec<_>>();
+            let evidence = (0..24)
+                .map(|r| {
+                    let member = next() % n;
+                    Evidence {
+                        author: if case % 2 == 0 && r < n {
+                            members[r].author
+                        } else {
+                            authors[next() % 3]
+                        },
+                        member: if case % 2 == 0 && r < n { r } else { member },
+                        signature: Signature::from([0; 64]),
+                    }
+                })
+                .collect();
+            let meta = BundleMeta {
+                id: ItemId::Commit(CommitHash::from([0; 32])),
+                members,
+                evidence,
+            };
+            let all = (0..meta.evidence.len()).collect::<Vec<_>>();
+            let expected = (0..n).all(|m| oracle_member(&meta, &all, m));
+            let whole = coverage(&meta);
+            assert_eq!(whole.is_ok(), expected);
+            match &whole {
+                Ok(rows) => {
+                    assert!(rows.iter().all(|&r| r < meta.evidence.len()));
+                    assert!((0..n).all(|m| oracle_member(&meta, rows, m)));
+                }
+                Err((a, m)) => {
+                    assert_eq!(*a, meta.members[*m].author);
+                    assert!(!oracle_member(&meta, &all, *m));
+                }
+            }
+            for budget in [0, 1, 7] {
+                let mut current = Coverage::new(&meta);
+                let mut answer = None;
+                for _ in 0..1000 {
+                    match current.step(&meta, budget) {
+                        Err(error) => {
+                            answer = Some(Err(error));
+                            break;
+                        }
+                        Ok(_) => {
+                            if let Some(rows) = current.rows() {
+                                answer = Some(Ok(rows));
+                                break;
+                            }
+                        }
+                    }
+                }
+                assert_eq!(answer, Some(whole.clone()));
+            }
+        }
+    }
 
     #[test]
     fn coverage_keeps_only_rows_that_cover_something() {

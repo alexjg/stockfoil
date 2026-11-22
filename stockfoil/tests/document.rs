@@ -1,5 +1,6 @@
 //! In-memory byte handling and the ledger boundary.
 mod support;
+use std::cell::{Cell, RefCell};
 use stockfoil::*;
 use support::*;
 
@@ -158,6 +159,183 @@ fn an_owned_export_plan_does_not_hold_a_document_borrow_during_io() {
     assert_ne!(first.hash, second.hash);
 }
 
+struct ExportProbe {
+    inner: Concatenated,
+    refuse: Cell<bool>,
+    calls: RefCell<Vec<(ItemId, Vec<Bytes>)>>,
+}
+
+impl ExportProbe {
+    fn new() -> Self {
+        Self {
+            inner: Concatenated::new(format()),
+            refuse: Cell::new(false),
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl Codec for ExportProbe {
+    type Error = &'static str;
+
+    fn format(&self) -> &FormatId {
+        self.inner.format()
+    }
+
+    fn encode(&self, meta: &BundleMeta, members: &[Bytes]) -> Result<Vec<u8>, Self::Error> {
+        self.calls
+            .borrow_mut()
+            .push((meta.id.clone(), members.to_vec()));
+        if self.refuse.get() {
+            return Err("export refused");
+        }
+        self.inner.encode(meta, members)
+    }
+
+    fn decode(&self, meta: &BundleMeta, body: &[u8]) -> Result<Vec<Bytes>, Self::Error> {
+        self.inner.decode(meta, body)
+    }
+}
+
+#[test]
+fn document_export_encodes_the_captured_member_order_and_propagates_codec_failure() {
+    let key = key(1);
+    let writer = author(&key);
+    let mut source = Document::new(ExportProbe::new(), writer);
+    let a = payload_at_depth(&key, &[], 0, "export root a");
+    let b = payload_at_depth(&key, &[], 0, "export root b");
+    let (low_bytes, high_bytes) = if commit_hash(&[], &writer, &a) < commit_hash(&[], &writer, &b) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    // Store the larger root first so that sorting handles would get the
+    // fragment's canonical member order wrong.
+    let high = source.commit(high_bytes.clone(), Some(vec![])).unwrap();
+    source
+        .attach_signature(&high, sign(&key, &high.hash))
+        .unwrap();
+    let low = source.commit(low_bytes.clone(), Some(vec![])).unwrap();
+    source
+        .attach_signature(&low, sign(&key, &low.hash))
+        .unwrap();
+    let parents = vec![high.hash, low.hash];
+    let head_bytes = payload_at_depth(&key, &parents, 1, "document export head");
+    let head = source.commit(head_bytes.clone(), Some(parents)).unwrap();
+    source
+        .attach_signature(&head, sign(&key, &head.hash))
+        .unwrap();
+    let plan = source.ledger().export(&ExportCursor::new());
+    assert_eq!(plan.len(), 1);
+    let id = plan.id(0).unwrap().clone();
+    assert!(matches!(&id, ItemId::Fragment(range) if range.head == head.hash));
+    let cursor = plan.cursor();
+    let expected = (
+        id.clone(),
+        vec![
+            Bytes::from(low_bytes.clone()),
+            Bytes::from(high_bytes.clone()),
+            Bytes::from(head_bytes.clone()),
+        ],
+    );
+
+    source.codec().refuse.set(true);
+    assert_eq!(
+        source.export_item(&plan, 0),
+        Err(Error::Codec("export refused".into()))
+    );
+    assert_eq!(
+        source.codec().calls.borrow().as_slice(),
+        std::slice::from_ref(&expected)
+    );
+    assert_eq!(plan.cursor(), cursor);
+
+    source.codec().refuse.set(false);
+    let (item, bytes) = source.export_item(&plan, 0).unwrap();
+    assert_eq!(
+        source.codec().calls.borrow().as_slice(),
+        &[expected.clone(), expected]
+    );
+    assert_eq!(item.id, id);
+    assert_eq!(
+        item.members
+            .iter()
+            .map(|&(hash, _)| hash)
+            .collect::<Vec<_>>(),
+        [low.hash, high.hash, head.hash]
+    );
+    assert!(item.members[0].1 > item.members[1].1);
+    assert!(bytes.starts_with(&item.header));
+    assert_eq!(plan.cursor(), cursor);
+    let mut receiving = Document::new(Concatenated::new(format()), author(&key));
+    assert!(matches!(
+        receiving.receive(&bytes).unwrap(),
+        Received::Admitted { .. }
+    ));
+    assert_eq!(
+        receiving.payload(&low.hash).unwrap().as_ref(),
+        low_bytes.as_slice()
+    );
+    assert_eq!(
+        receiving.payload(&high.hash).unwrap().as_ref(),
+        high_bytes.as_slice()
+    );
+    assert_eq!(
+        receiving.payload(&head.hash).unwrap().as_ref(),
+        head_bytes.as_slice()
+    );
+}
+
+#[test]
+fn document_export_rejects_wrong_slots_and_missing_handles_before_encoding() {
+    let key = key(1);
+    let writer = author(&key);
+    let mut source = Document::new(ExportProbe::new(), writer);
+    let root = source
+        .commit(
+            payload_at_depth(&key, &[], 0, "stored prefix"),
+            Some(vec![]),
+        )
+        .unwrap();
+    source
+        .attach_signature(&root, sign(&key, &root.hash))
+        .unwrap();
+    // The raw Ledger API is explicitly allowed to bypass Document's payload
+    // table. The fragment also contains a real payload before the missing one.
+    let missing = payload_at_depth(&key, &[root.hash], 1, "not in the payload table");
+    let mut builder = source
+        .history()
+        .begin_commit(writer, vec![root.hash])
+        .unwrap();
+    builder.update(&missing);
+    let draft = source
+        .ledger_mut()
+        .commit(builder.finish(), u64::MAX)
+        .unwrap();
+    source
+        .ledger_mut()
+        .attach_signature(
+            &draft,
+            sign(&key, &draft.hash),
+            &mut |_: &ItemId, _: &[CommitHash]| panic!("local signing does not bind a payload"),
+        )
+        .unwrap();
+    let plan = source.ledger().export(&ExportCursor::new());
+    assert_eq!(plan.len(), 1);
+    let foreign = Ledger::new(format(), writer).export(&ExportCursor::new());
+    assert_eq!(source.export_item(&foreign, 0), Err(Error::WrongHistory));
+    assert_eq!(
+        source.export_item(&plan, plan.len()),
+        Err(Error::OutOfRange("export item"))
+    );
+    assert_eq!(
+        source.export_item(&plan, 0),
+        Err(Error::Storage("unknown in-memory payload ID".into()))
+    );
+    assert!(source.codec().calls.borrow().is_empty());
+    assert!(plan.cursor().is_empty());
+}
+
 #[test]
 fn caller_buffer_options_preserve_the_trusted_format() {
     let ledger = Ledger::new(format(), author(&key(1)));
@@ -193,4 +371,105 @@ fn byte_verification_cannot_be_bypassed_and_bad_items_do_not_publish() {
     assert!(doc.history().is_empty());
     doc.receive(&items[0]).unwrap();
     assert_eq!(doc.history().len(), 1);
+}
+
+#[test]
+fn preparation_captures_delivered_heads_and_distinguishes_an_explicit_root() {
+    let mut doc = document();
+    let a = doc.commit(&b"a"[..], Some(vec![])).unwrap().hash;
+    let b = doc.commit(&b"b"[..], Some(vec![])).unwrap().hash;
+    let c = doc.commit(&b"c"[..], Some(vec![a])).unwrap().hash;
+    let mut expected = vec![b, c];
+    expected.sort_unstable();
+    let who = doc.author();
+    let mut captured = doc.ledger().begin_commit(None).unwrap();
+    let mut explicit = doc.ledger().begin_commit(Some(vec![])).unwrap();
+    // Neither already-created builder is retargeted by a later delivery.
+    doc.commit(&b"later"[..], Some(vec![])).unwrap();
+    captured.update(b"merge");
+    explicit.update(b"root");
+    let captured = captured.finish();
+    assert_eq!(captured.hash, commit_hash(&expected, &who, b"merge"));
+    let captured = doc.ledger_mut().commit(captured, 99).unwrap();
+    assert_eq!(captured.parents, expected);
+    let explicit = explicit.finish();
+    assert_eq!(explicit.hash, commit_hash(&[], &who, b"root"));
+    assert!(
+        doc.ledger_mut()
+            .commit(explicit, 100)
+            .unwrap()
+            .parents
+            .is_empty()
+    );
+}
+
+#[test]
+fn preparation_keeps_parent_order_and_repetitions_across_clone_and_chunking() {
+    let mut doc = document();
+    let a = doc.commit(&b"a"[..], Some(vec![])).unwrap().hash;
+    let b = doc.commit(&b"b"[..], Some(vec![])).unwrap().hash;
+    let parents = vec![b, a, b];
+    let mut original = doc.ledger().begin_commit(Some(parents.clone())).unwrap();
+    original.update(b"pre");
+    let mut cloned = original.clone();
+    original.update(b"fix-payload");
+    cloned.update(b"fix-");
+    cloned.update(b"pay");
+    cloned.update(b"load");
+    let first = original.finish();
+    let second = cloned.finish();
+    assert_eq!(first, second);
+    assert_eq!(
+        first.hash,
+        commit_hash(&parents, &doc.author(), b"prefix-payload")
+    );
+    let draft = doc.ledger_mut().commit(first, 99).unwrap();
+    assert_eq!(draft.parents, parents);
+    assert_eq!(draft.author, doc.author());
+}
+
+#[test]
+fn preparation_reports_first_missing_parent_before_building_and_preserves_history() {
+    let mut doc = document();
+    let known = doc.commit(&b"known"[..], None).unwrap().hash;
+    let a = CommitHash::from([71; 32]);
+    let b = CommitHash::from([72; 32]);
+    let epoch = doc.history().epoch();
+    let heads = doc.heads(Heads::Delivered);
+    for (parents, first) in [(vec![known, a, b], a), (vec![b, known, a], b)] {
+        assert_eq!(
+            doc.ledger()
+                .begin_commit(Some(parents.clone()))
+                .unwrap_err(),
+            Error::MissingParent(first)
+        );
+        assert_eq!(
+            doc.history()
+                .begin_commit(doc.author(), parents)
+                .unwrap_err(),
+            Error::MissingParent(first)
+        );
+    }
+    assert_eq!(doc.history().epoch(), epoch);
+    assert_eq!(doc.heads(Heads::Delivered), heads);
+}
+
+#[test]
+fn public_commit_hashes_the_actual_native_input_conversion() {
+    struct Converted;
+    impl From<Converted> for Bytes {
+        fn from(_: Converted) -> Self {
+            Bytes::from(&b"converted canonical bytes"[..])
+        }
+    }
+    let mut doc = document();
+    let draft = doc.commit(Converted, Some(vec![])).unwrap();
+    assert_eq!(
+        draft.hash,
+        commit_hash(&[], &doc.author(), b"converted canonical bytes")
+    );
+    assert_eq!(
+        doc.payload(&draft.hash).unwrap().as_ref(),
+        b"converted canonical bytes"
+    );
 }

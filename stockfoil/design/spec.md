@@ -364,6 +364,57 @@ MUST NOT expose its members as admitted history or use them as authenticated
 dependencies before the required checks succeed. Local authorization of admitted
 history for application use is a separate policy.
 
+### 7.3 Incrementally replayable export snapshots
+
+Replayability is a property of an admitted snapshot **and the artifacts a
+sender promises to serve**, not of the commit DAG or an individual fragment.
+It does not change the v1 item format or the validity checks in §§7.1–7.2.
+A valid item may still have dependencies that a particular receiver lacks.
+
+Let `H` be the snapshot's admitted hashes, `A0 ⊆ H` the declared set of hashes
+the receiver has already admitted in matching authenticated history, and `E`
+the finite replay set. Acknowledgement alone does not establish continued
+availability of that starting state. For each artifact `e`, let `M(e)` be the
+members it admits and `D(e)` its dependencies from §7.2. An incrementally
+replayable export MUST satisfy:
+
+1. Each artifact is valid for the snapshot, including its signature coverage,
+   and `M(e) ⊆ H` and `D(e) ⊆ H`. The host makes its complete bytes available.
+2. `A0 ∪ union(M(e) for e in E) = H`.
+3. There is a permutation `e1, …, en` of `E` such that every `D(ei)` is a subset
+   of `A0 ∪ union(M(ej) for j < i)`.
+
+An export advertised without a prerequisite starting state MUST satisfy these
+conditions with `A0` empty. The ordering is a witness, not a delivery order:
+receivers may obtain and admit artifacts incrementally, and may park items that
+arrive before their dependencies. Format, storage, receiver-limit and delivery
+premises still apply. No whole-tree transfer or new wire field is required.
+
+A cursor delta may omit artifacts whose members the receiver already has in
+matching admitted history. Its offered artifacts MUST still satisfy the same
+conditions relative to that starting state. `retired` IDs are no longer in
+the selected replay inventory; they are not deletion instructions.
+
+A compact inventory and its replay set need not be identical. The replay set
+may include bootstrap artifacts outside the compact inventory. An artifact
+counts as a bootstrap only if the receiver can obtain and use it independently
+of admitting the artifact that needs it. A signature or a reference to an
+unavailable file is not itself a bootstrap.
+
+The history MUST preserve a replayable set from the empty starting state.
+Empty history has the empty replay set. When an artifact adds admitted members,
+retaining that artifact and its accepted evidence extends an existing witness:
+its dependencies were admitted before it. If one operation admits several
+artifacts, this argument applies in their actual admission order. Artifacts
+that are merely verified and parked do not extend the admitted set.
+
+Compaction and proof retirement MUST preserve replayability before replacing
+that set. The sender may replace evidence with other valid evidence, retain
+and serve an older artifact separately, or decline the replay-breaking
+retirement. It need not undo a valid admission. A compact inventory alone is
+not necessarily replayable. Export uses a witness over retained proofs; it
+does not require the receiver to make a mutually dependent set admissible.
+
 ## 8. Conformance and resource policy
 
 A conforming encoder MUST produce items satisfying the syntax, application-format,

@@ -206,15 +206,20 @@ placement after unparking (`Received::Admitted { failed, .. }`), or is evicted.
 
 ## Exports and stored payloads
 
-Calling `ledger.export(&cursor)` snapshots the current certificate inventory and
-returns an owned `ExportPlan` containing the items that `cursor` (`ExportCursor`)
-has not yet acknowledged:
+Calling `ledger.export(&cursor)` captures an owned `ExportPlan` in dependency
+order, omitting artifacts the destination has acknowledged. An empty cursor
+plans from empty history; for a nonempty cursor, the acknowledged members
+must still be admitted at the destination in matching history.
 
 - Only admitted certificates are exported; unsigned drafts and `WritePermissions`
   are never exported.
-- When a fragment is admitted, any standalone commit or smaller fragment whose
-  members lie entirely within the new fragment is **retired** from the inventory
-  (reported in `plan.retired()` for transport reconciliation).
+- Compaction may remove a covered certificate from the compact inventory. Its
+  original evidence is retained separately and may still be selected as a
+  bootstrap. `plan.retired()` reports cursor IDs no longer in the selected
+  replay set; it is not a deletion command.
+- Admission preserves an order over retained certificates, and compaction
+  preserves those proofs. The planner can always fall back to the retained
+  set if the compact set alone has no replay order.
 - For each index in `0..plan.len()`, `ledger.export_item(&plan, index)` returns an
   owned `ExportedItem` containing the `ItemId`, the pre-encoded wire v1 `header`,
   the ordered list of `(CommitHash, PayloadId)` members, the `BundleMeta`, and the

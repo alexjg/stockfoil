@@ -86,13 +86,19 @@ fn fragments_preserve_boundaries_and_interior_checkpoints() {
         )
     );
 
+    // A reference to the older root leaves the new fragment too, but it
+    // is below the deep boundary and must not be advertised as a stop.
     let next = signed(
         &mut doc,
         &k,
-        vec![deep],
-        &payload_at_depth(&k, &[deep], 2, "next"),
+        vec![deep, root],
+        &payload_at_depth(&k, &[deep, root], 2, "next"),
     );
     let (item, bytes) = exported(&doc, next);
+    assert_eq!(
+        item.meta.members[0].parents,
+        [ParentRef::External(deep), ParentRef::External(root)]
+    );
     let blob = Blob::new(bytes);
     let Metadata::Fragment(fragment) = describe(TREE, &item, blob.meta()).unwrap() else {
         panic!("expected fragment");
@@ -177,6 +183,31 @@ fn malformed_export_shapes_return_errors_without_panicking() {
         assert!(matches!(error, Error::InvalidExport(_)), "{error:?}");
         assert!(error.source().is_none());
     }
+}
+
+#[test]
+fn fragment_boundary_id_mismatch_precedes_member_validation() {
+    let (mut item, bytes) = standalone();
+    let head = item.head();
+    let range = |boundary| {
+        ItemId::Fragment(FragmentRange {
+            head,
+            boundary: BTreeSet::from([boundary]),
+        })
+    };
+    item.id = range(unique_hash(10));
+    Arc::make_mut(&mut item.meta).id = range(unique_hash(11));
+    item.members.clear();
+    let blob = Blob::new(bytes).meta();
+    assert_eq!(
+        describe(TREE, &item, blob),
+        Err(Error::InvalidExport("item ID differs from bundle metadata"))
+    );
+    Arc::make_mut(&mut item.meta).id = item.id.clone();
+    assert_eq!(
+        describe(TREE, &item, blob),
+        Err(Error::InvalidExport("inconsistent member count"))
+    );
 }
 
 fn unique_hash(n: usize) -> CommitHash {

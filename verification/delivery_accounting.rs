@@ -1,0 +1,87 @@
+//! Accounting at the actual Ledger offer/drain boundaries. These predicates
+//! concern admitted hashes of an exact verified input, not durable host
+//! storage and not an inference of matching histories from hash equality.
+use crate::{
+    admission_session::Receipt, admission_value::Admission, history::History,
+    history_data::ItemId, queue::{Entry,Queue,preserves_origins,same_operation},
+    received_publish::publication_receipt,
+};
+pub(crate) use crate::spec::{installed_operation, reports_operation};
+pub(crate) use crate::spec::{parked_without_eviction, reported_eviction};
+use vstd::prelude::*;
+
+verus! {
+
+/// If a release succeeded, that exact byte-verified input is installed.
+/// No new success claim is made for a failed bind or rejected placement.
+pub(crate) open spec fn removed_installed(before: Map<u64,Entry<ItemId>>, after: Map<u64,Entry<ItemId>>, h: &History) -> bool {
+    forall|age:u64| #![trigger before[age]] before.contains_key(age) && !after.contains_key(age)
+        ==> installed_operation(h,before[age].op)
+}
+
+#[verifier::spinoff_prover]
+pub(crate) proof fn publication_installs(before: &History, after: &History, op: Admission,
+    handles: Seq<u64>, receipt: Receipt)
+    requires op.driver_view().session_view().verified_view() is Some,
+        publication_receipt(before,after,&*op.driver_view().session_view().verified_view().unwrap(),handles,receipt),
+    ensures installed_operation(after,op), reports_operation(receipt,op),
+{}
+
+pub(crate) proof fn installed_survives(before: &History, after: &History, op: Admission)
+    requires installed_operation(before,op), after.receive_progress_from(before),
+    ensures installed_operation(after,op),
+{
+    after.receive_progress_facts(before);
+}
+
+#[verifier::spinoff_prover]
+pub(crate) proof fn maintain_removed(original: Map<u64,Entry<ItemId>>, prior: Map<u64,Entry<ItemId>>,
+    now: Map<u64,Entry<ItemId>>, before: &History, after: &History)
+    requires removed_installed(original,prior,before), removed_installed(prior,now,after),
+        preserves_origins(original,prior), after.receive_progress_from(before),
+    ensures removed_installed(original,now,after),
+{
+    assert forall|age:u64| #![trigger original[age]] original.contains_key(age) && !now.contains_key(age)
+        implies installed_operation(after,original[age].op) by {
+        if prior.contains_key(age) {
+            assert(same_operation(original[age].op,prior[age].op));
+            assert(installed_operation(after,prior[age].op));
+        } else {
+            installed_survives(before,after,original[age].op);
+        }
+    }
+}
+
+#[verifier::spinoff_prover]
+pub(crate) proof fn retain_origins(original: Map<u64,Entry<ItemId>>, prior: Map<u64,Entry<ItemId>>, now: Map<u64,Entry<ItemId>>)
+    requires preserves_origins(original,prior), preserves_origins(prior,now),
+    ensures preserves_origins(original,now),
+{
+    assert forall|a:u64| #![trigger now.contains_key(a)] now.contains_key(a) implies {
+        &&& original.contains_key(a)
+        &&& crate::queue::same_origin(original[a],now[a])
+    } by {
+        let current = now[a];
+        assert(prior.contains_key(a));
+        assert(crate::queue::same_origin(prior[a],current));
+        assert(original.contains_key(a));
+        assert(crate::queue::same_origin(original[a],prior[a]));
+    }
+    assert(forall|a:u64| #![trigger now[a]] now.contains_key(a) ==>
+        original.contains_key(a) && crate::queue::same_origin(original[a],now[a]));
+}
+
+#[verifier::spinoff_prover]
+pub(crate) proof fn one_release(before: &Queue<ItemId>, after: &Queue<ItemId>, now: &History, age:u64)
+    requires before.entries_view().contains_key(age),
+        after.entries_view().dom() == before.entries_view().dom().remove(age),
+        installed_operation(now,before.entries_view()[age].op),
+    ensures removed_installed(before.entries_view(),after.entries_view(),now),
+{
+    assert forall|a:u64| #![trigger before.entries_view()[a]] before.entries_view().contains_key(a)
+        && !after.entries_view().contains_key(a) implies installed_operation(now,before.entries_view()[a].op) by {
+        assert(a == age);
+    }
+}
+
+} // verus!

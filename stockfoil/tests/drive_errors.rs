@@ -122,6 +122,44 @@ fn commit_keeps_the_original_apply_error_and_does_not_undo_the_commit() {
 }
 
 #[test]
+fn receive_does_not_update_on_verification_error_or_undo_an_admitted_item() {
+    let mut sender = document();
+    let hash = signed(&mut sender, &key(1), vec![], b"remote");
+    let item = sender.export(&ExportCursor::new()).item(0).unwrap().1;
+    let (failure, address) = failure("receiving apply failed");
+    let mut replica = replica(State {
+        fail_apply: Some(failure),
+        ..State::default()
+    });
+    let saved = replica.materialization().checkpoint().clone();
+
+    assert!(matches!(
+        replica.receive(&[]),
+        Err(DriveError::Stockfoil(_))
+    ));
+    assert!(replica.state().known.is_empty());
+    assert!(replica.state().fail_apply.is_some());
+    assert!(replica.document().history().is_empty());
+
+    let error = replica.receive(&item).unwrap_err();
+    check_application_source(&error, address);
+    assert!(matches!(error, DriveError::Apply(_)));
+    assert!(replica.document().ledger().is_admitted(&hash));
+    assert_eq!(
+        replica.document().payload(&hash).unwrap().as_ref(),
+        b"remote"
+    );
+    assert_eq!(replica.materialization().checkpoint(), &saved);
+    assert!(matches!(
+        replica.update(),
+        Err(DriveError::Stockfoil(Error::Poisoned))
+    ));
+
+    replica.rebuild(State::default()).unwrap();
+    assert_eq!(replica.state().known, [hash]);
+}
+
+#[test]
 fn checkpoint_errors_keep_their_source_and_last_saved_progress() {
     let mut doc = document();
     doc.commit(b"write".as_slice(), None).unwrap();
@@ -230,6 +268,60 @@ fn signing_after_an_edit_preserves_checkpoint_errors_with_the_edit_type() {
         replica.update(),
         Err(DriveError::Stockfoil(Error::Poisoned))
     ));
+}
+
+#[test]
+fn combined_edit_signs_drafts_and_drains_parked_duplicates_even_on_noop() {
+    let key = key(1);
+    let mut sender = document();
+    let base = signed(&mut sender, &key, vec![], b"parent from edit");
+    let cursor = {
+        let mut export = sender.export(&ExportCursor::new());
+        export.acknowledge(0).unwrap();
+        export.cursor()
+    };
+    let child = signed(&mut sender, &key, vec![base], b"waiting child");
+    let item = sender.export(&cursor).item(0).unwrap().1;
+
+    for append in [true, false] {
+        let mut replica = replica(State::default());
+        if !append {
+            assert_eq!(replica.commit(b"parent from edit").unwrap().hash, base);
+        }
+        for _ in 0..2 {
+            let (received, _) = replica.receive(&item).unwrap();
+            assert_eq!(received, Received::Waiting(base));
+        }
+        assert_eq!(replica.document().ledger().parked(), 2);
+        assert!(replica.document().ledger().missing().contains(&base));
+
+        let changed = replica
+            .change(&key, |state| {
+                state.edits += 1;
+                let bytes = append.then(|| {
+                    state.known.push(base); // the local edit already applied the draft
+                    b"parent from edit".to_vec()
+                });
+                Ok::<_, io::Error>(bytes)
+            })
+            .unwrap();
+        assert_eq!(changed, append.then_some(base));
+        assert_eq!(replica.state().edits, 1);
+        assert_eq!(replica.state().known, [base, child]);
+        assert_eq!(replica.document().ledger().parked(), 0);
+        assert!(replica.document().ledger().is_admitted(&base));
+        assert!(replica.document().ledger().is_admitted(&child));
+        assert_eq!(
+            replica.document().payload(&child).unwrap().as_ref(),
+            b"waiting child"
+        );
+        assert!(
+            replica
+                .materialization()
+                .is_current(replica.document().ledger())
+        );
+        assert!(!replica.materialization().is_dirty());
+    }
 }
 
 #[test]

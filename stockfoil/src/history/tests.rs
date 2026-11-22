@@ -10,8 +10,8 @@ fn author(k: &SigningKey) -> Author {
     Author::try_from(k.verifying_key().as_bytes().as_slice()).unwrap()
 }
 
-/// Publish and sign a commit whose payload is found so its depth is exactly `level`.
-fn commit(
+/// Publish an unsigned draft whose payload gives it exactly the requested depth.
+fn publish_at_depth(
     h: &mut History,
     k: &SigningKey,
     parents: Vec<CommitHash>,
@@ -25,16 +25,27 @@ fn commit(
         if depth(&p.hash) == level {
             let hash = p.hash;
             h.publish_commit(p, i).unwrap();
-            h.sign(
-                author(k),
-                hash,
-                Signature::from(k.sign(hash.as_bytes()).to_bytes()),
-            )
-            .unwrap();
             return hash;
         }
     }
     unreachable!()
+}
+
+fn commit(
+    h: &mut History,
+    k: &SigningKey,
+    parents: Vec<CommitHash>,
+    level: usize,
+    tag: &str,
+) -> CommitHash {
+    let hash = publish_at_depth(h, k, parents, level, tag);
+    h.sign(
+        author(k),
+        hash,
+        Signature::from(k.sign(hash.as_bytes()).to_bytes()),
+    )
+    .unwrap();
+    hash
 }
 
 fn naive_ancestry(h: &History, idx: NodeIdx) -> HashSet<NodeIdx> {
@@ -63,7 +74,7 @@ fn fragment_members_are_ancestry_differences() {
         let level = (i % 11 == 5) as usize;
         tips.push(commit(&mut h, k, parents, level, &format!("c{i}")));
     }
-    for idx in (0..h.len()).map(|i| NodeIdx(i as u32)) {
+    for idx in (0..h.len()).map(|i| NodeIdx::new(i as u32)) {
         let level = h.node(idx).depth as usize;
         if level == 0 {
             continue;
@@ -94,7 +105,12 @@ fn deeper_fragments_retire_the_fragments_they_cover() {
     );
     let d2 = commit(&mut h, &a, vec![mid], 2, "d2");
     assert_eq!(keys(&h), vec![export::Key::Fragment(d2)]);
-    assert!(h.nodes.iter().all(|n| n.in_fragment && n.admitted));
+    assert!(
+        h.topology
+            .nodes()
+            .iter()
+            .all(|n| n.in_fragment && n.admitted)
+    );
 }
 
 #[test]
@@ -104,7 +120,7 @@ fn an_author_reuses_one_chain_across_interleaved_authors() {
     let a1 = commit(&mut h, &a, vec![], 0, "a1");
     let b1 = commit(&mut h, &b, vec![a1], 0, "b1");
     let a2 = commit(&mut h, &a, vec![b1], 0, "a2");
-    let chain = |h: &History, x: &CommitHash| h.node(h.by_hash[x]).chain;
+    let chain = |h: &History, x: &CommitHash| h.node(h.topology.by_hash().delivered(x)).chain;
     assert_eq!(chain(&h, &a1), chain(&h, &a2));
     assert_ne!(chain(&h, &a1), chain(&h, &b1));
     // A fork by the same author needs a second chain.
@@ -113,6 +129,31 @@ fn an_author_reuses_one_chain_across_interleaved_authors() {
     assert!(h.is_ancestor(&a1, &fork));
     assert!(!h.is_ancestor(&a2, &fork));
     assert!(!h.is_ancestor(&a1, &a1));
+}
+
+#[test]
+fn chain_selection_prefers_direct_tips_then_the_smallest_chain() {
+    let alice = key(1);
+    let bob = key(2);
+    let mut h = History::new();
+    let a = commit(&mut h, &alice, vec![], 0, "a-root");
+    let b = commit(&mut h, &alice, vec![], 0, "b-root");
+    let relay = commit(&mut h, &bob, vec![a, b], 0, "relay");
+    let chain = |h: &History, hash: &CommitHash| h.node(h.topology.by_hash().delivered(hash)).chain;
+    assert!(chain(&h, &a) < chain(&h, &b));
+
+    // Both Alice tips are ancestors, but only b is a direct parent.
+    let direct = commit(&mut h, &alice, vec![relay, b], 0, "direct");
+    assert_eq!(chain(&h, &direct), chain(&h, &b));
+
+    // With two direct tips, the smallest chain ID wins.
+    let merge = commit(&mut h, &alice, vec![direct, a], 0, "merge");
+    assert_eq!(chain(&h, &merge), chain(&h, &a));
+
+    // A historical member cannot replace the current tip of its chain.
+    let fork = commit(&mut h, &alice, vec![a], 0, "fork");
+    assert_ne!(chain(&h, &fork), chain(&h, &a));
+    assert_ne!(chain(&h, &fork), chain(&h, &b));
 }
 
 #[test]
@@ -160,6 +201,92 @@ fn unsigned_members_block_fragment_assembly_until_their_author_signs() {
 }
 
 #[test]
+fn local_fragment_waits_for_its_boundary_and_keeps_only_covering_evidence() {
+    let (alice, bob) = (key(1), key(2));
+    let mut h = History::new();
+    let boundary = publish_at_depth(&mut h, &alice, vec![], 2, "boundary");
+    let mid = publish_at_depth(&mut h, &alice, vec![boundary], 0, "mid");
+    let head = publish_at_depth(&mut h, &alice, vec![mid, boundary, mid], 1, "head");
+    // Bob's valid signature cannot cover any Alice-authored member.
+    assert!(
+        h.sign(
+            author(&bob),
+            mid,
+            Signature::from(bob.sign(mid.as_bytes()).to_bytes())
+        )
+        .unwrap()
+        .is_empty()
+    );
+    let sign = |h: &mut History, hash: CommitHash| {
+        h.sign(
+            author(&alice),
+            hash,
+            Signature::from(alice.sign(hash.as_bytes()).to_bytes()),
+        )
+        .unwrap()
+    };
+    assert!(sign(&mut h, head).is_empty());
+    assert!(!h.is_admitted(&head));
+    assert!(!h.is_admitted(&mid));
+
+    let expected = ItemId::Fragment(crate::FragmentRange {
+        head,
+        boundary: BTreeSet::from([boundary]),
+    });
+    assert!(sign(&mut h, boundary).contains(&expected));
+    assert!(h.is_admitted(&mid));
+    assert!(h.is_admitted(&head));
+    let cert = &h.inventory[&export::Key::Fragment(head)];
+    assert_eq!(cert.id, expected);
+    assert_eq!(cert.evidence.len(), 1);
+    assert_eq!(cert.evidence[0].commit, head);
+    assert_eq!(cert.evidence[0].author, author(&alice));
+}
+
+#[test]
+fn signing_ticks_once_per_nonempty_drain_and_cannot_mutate_an_exhausted_history() {
+    let alice = key(1);
+    let mut h = History::new();
+    let root = publish_at_depth(&mut h, &alice, vec![], 0, "root");
+    let child = publish_at_depth(&mut h, &alice, vec![root], 0, "child");
+    let blocked = publish_at_depth(&mut h, &alice, vec![], 0, "blocked");
+    let blocked_idx = *h.topology.by_hash().get(&blocked).unwrap();
+    let sign = |history: &mut History, hash: CommitHash| {
+        history.sign(
+            author(&alice),
+            hash,
+            Signature::from(alice.sign(hash.as_bytes()).to_bytes()),
+        )
+    };
+    h.epoch = u64::MAX - 1;
+
+    assert!(sign(&mut h, child).unwrap().is_empty());
+    assert!(!h.is_admitted(&child));
+    assert_eq!(h.epoch(), u64::MAX - 1);
+
+    assert_eq!(
+        sign(&mut h, root).unwrap(),
+        vec![ItemId::Commit(root), ItemId::Commit(child)]
+    );
+    assert_eq!(h.epoch(), u64::MAX);
+    assert!(h.is_admitted(&root) && h.is_admitted(&child));
+
+    let inventory_len = h.inventory.len();
+    let admitted_heads = h.admitted_heads.clone();
+    assert_eq!(
+        sign(&mut h, blocked),
+        Err(Error::Exhausted("history epoch"))
+    );
+    assert_eq!(h.epoch(), u64::MAX);
+    assert!(!h.is_admitted(&blocked));
+    assert!(h.drafts.contains(&blocked_idx));
+    assert!(!h.signed_drafts.contains(&blocked_idx));
+    assert!(!h.signatures.contains_key(&blocked_idx));
+    assert_eq!(h.inventory.len(), inventory_len);
+    assert_eq!(h.admitted_heads, admitted_heads);
+}
+
+#[test]
 fn shared_types_cross_threads() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<History>();
@@ -192,7 +319,7 @@ fn merging_many_forks_shares_clock_structure() {
         tip = publish(&mut h, vec![tip, *f], format!("m{i}"));
     }
     let mut seen = HashSet::new();
-    for node in &h.nodes {
+    for node in h.topology.nodes() {
         if let Some(clock) = node.clock.get() {
             clock.for_each_entry(&mut |entry| seen.insert(entry));
         }
@@ -240,6 +367,14 @@ fn encode_test_item(meta: &crate::BundleMeta, payloads: &[&[u8]]) -> Vec<u8> {
 }
 
 fn receive_test_item(h: &mut History, item: &[u8]) -> Result<Receipt, Error> {
+    receive_test_item_with_bind(h, item, |_| {})
+}
+
+fn receive_test_item_with_bind(
+    h: &mut History,
+    item: &[u8],
+    mut on_bind: impl FnMut(&mut History),
+) -> Result<Receipt, Error> {
     use crate::{DecodeStatus, Next, ReceiveOptions, Reply, Request};
     let mut op = h.receive(ReceiveOptions::new(test_format()));
     let mut pos = 0usize;
@@ -253,6 +388,7 @@ fn receive_test_item(h: &mut History, item: &[u8]) -> Result<Receipt, Error> {
                 Next::Done(r) => return Ok(r.clone()),
                 Next::Failed(e) => return Err(e.clone()),
                 Next::Request(t, Request::Bind { meta }) => {
+                    on_bind(h);
                     let ids: Vec<_> = (0..meta.len() as u64).collect();
                     op.reply(t, Reply::Bound(&ids)).unwrap();
                 }
@@ -304,40 +440,13 @@ fn receive_test_item(h: &mut History, item: &[u8]) -> Result<Receipt, Error> {
                 }
             }
             Next::Request(t, Request::Bind { meta }) => {
+                on_bind(h);
                 let ids: Vec<_> = (0..meta.len() as u64).collect();
                 op.reply(t, Reply::Bound(&ids)).unwrap();
             }
             other => panic!("{other:?}"),
         }
     }
-}
-
-#[test]
-fn local_publication_and_signing_reject_epoch_exhaustion_without_mutation() {
-    let alice = key(1);
-    let writer = author(&alice);
-    let mut history = History::new();
-    history.epoch = u64::MAX - 1;
-    let mut first = history.begin_commit(writer, vec![]).unwrap();
-    first.update(b"last local publication");
-    let prepared = first.finish();
-    let draft = prepared.hash;
-    history.publish_commit(prepared, 11).unwrap();
-    assert_eq!(history.epoch(), u64::MAX);
-
-    let mut next = history.begin_commit(writer, vec![draft]).unwrap();
-    next.update(b"no local epoch left");
-    let before = format!("{history:?}");
-    assert_eq!(
-        history.publish_commit(next.finish(), 12).unwrap_err(),
-        Error::Exhausted("history epoch")
-    );
-    assert_eq!(
-        history.sign(writer, draft, sign_commit(&alice, &draft)),
-        Err(Error::Exhausted("history epoch"))
-    );
-    assert!(!history.is_admitted(&draft));
-    assert_eq!(format!("{history:?}"), before);
 }
 
 #[test]
@@ -361,15 +470,15 @@ fn received_publication_rejects_epoch_exhaustion_without_delivering_the_item() {
     };
     let mut history = History::new();
     history.epoch = u64::MAX - 1;
-    let (last, bytes) = item(b"last received publication");
+    let (first, bytes) = item(b"last publication");
     assert_eq!(
         receive_test_item(&mut history, &bytes).unwrap().id,
-        ItemId::Commit(last)
+        ItemId::Commit(first)
     );
     assert_eq!(history.epoch(), u64::MAX);
-    assert!(history.is_admitted(&last));
+    assert!(history.is_admitted(&first));
 
-    let (next, bytes) = item(b"no receive epoch left");
+    let (next, bytes) = item(b"no epoch left");
     let before = format!("{history:?}");
     assert_eq!(
         receive_test_item(&mut history, &bytes),
@@ -424,6 +533,114 @@ fn build_fragment(
     };
     let payloads: Vec<&[u8]> = members.iter().map(|m| m.payload.as_slice()).collect();
     (encode_test_item(&meta, &payloads), hashes)
+}
+
+#[test]
+fn fragment_bind_resumes_after_a_local_draft_extends_history() {
+    use crate::ParentRef;
+    let alice = key(1);
+    let mut receiver = History::new();
+    let boundary = commit(&mut receiver, &alice, vec![], 1, "old boundary");
+    let payload = at_level(&alice, &[boundary], 1, "received fragment");
+    let (bytes, hashes) = build_fragment(
+        &alice,
+        &[boundary],
+        &[TestMember {
+            parents: vec![ParentRef::External(boundary)],
+            payload,
+        }],
+    );
+    let epoch = receiver.epoch();
+    let mut intervening = None;
+    let receipt = receive_test_item_with_bind(&mut receiver, &bytes, |history| {
+        assert!(intervening.is_none());
+        assert!(history.lookup(&hashes[0]).is_none());
+        intervening = Some(publish_at_depth(
+            history,
+            &alice,
+            vec![boundary],
+            0,
+            "local during bind",
+        ));
+    })
+    .unwrap();
+    let draft = intervening.expect("the new received member must be bound");
+    assert!(receiver.lookup(&draft).is_some() && !receiver.is_admitted(&draft));
+    assert!(receiver.is_admitted(&boundary) && receiver.is_admitted(&hashes[0]));
+    assert_eq!(receiver.epoch(), epoch + 2);
+    assert_eq!(
+        receipt.id,
+        ItemId::Fragment(crate::FragmentRange {
+            head: hashes[0],
+            boundary: BTreeSet::from([boundary]),
+        })
+    );
+}
+
+#[test]
+fn received_fragment_preserves_wire_order_and_existing_payloads_across_index_orders() {
+    use crate::ParentRef;
+    let alice = key(1);
+    let a_payload = at_level(&alice, &[], 0, "member a");
+    let b_payload = at_level(&alice, &[], 0, "member b");
+    let a = calc_hash(&[], &author(&alice), &a_payload);
+    let b = calc_hash(&[], &author(&alice), &b_payload);
+    let parent_hashes = vec![a, b, a];
+    let head_payload = at_level(&alice, &parent_hashes, 1, "fragment head");
+    let (bytes, hashes) = build_fragment(
+        &alice,
+        &[],
+        &[
+            TestMember {
+                parents: vec![],
+                payload: a_payload.clone(),
+            },
+            TestMember {
+                parents: vec![],
+                payload: b_payload.clone(),
+            },
+            TestMember {
+                parents: vec![
+                    ParentRef::Member(0),
+                    ParentRef::Member(1),
+                    ParentRef::Member(0),
+                ],
+                payload: head_payload,
+            },
+        ],
+    );
+    let mut receiver = History::new();
+    // The two unrelated roots have the opposite order in the receiver.
+    for (payload, handle) in [(&b_payload, 22), (&a_payload, 11)] {
+        let mut builder = receiver.begin_commit(author(&alice), vec![]).unwrap();
+        builder.update(payload);
+        receiver.publish_commit(builder.finish(), handle).unwrap();
+    }
+    let receipt = receive_test_item(&mut receiver, &bytes).unwrap();
+    assert_eq!(
+        receipt.members.iter().map(|m| m.hash).collect::<Vec<_>>(),
+        hashes
+    );
+    assert_eq!(
+        receipt
+            .members
+            .iter()
+            .map(|m| (m.newly_delivered, m.payload))
+            .collect::<Vec<_>>(),
+        vec![(false, 11), (false, 22), (true, 2)]
+    );
+    assert_eq!(
+        receiver.parents(&hashes[2]).unwrap().collect::<Vec<_>>(),
+        parent_hashes
+    );
+    assert!(hashes.iter().all(|hash| receiver.is_admitted(hash)));
+    assert_eq!(
+        receipt.id,
+        ItemId::Fragment(crate::FragmentRange {
+            head: hashes[2],
+            boundary: BTreeSet::new()
+        })
+    );
 }
 
 #[test]

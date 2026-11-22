@@ -1,11 +1,7 @@
 use crate::{Author, CommitHash, Signature};
 
-/// A local synchronous signer. For keys elsewhere, take drafts, sign outside
-/// the library, then attach their signatures; no runtime or lock is imposed.
-pub trait Signer {
-    fn author(&self) -> Author;
-    fn sign(&self, hash: &CommitHash) -> Signature;
-}
+pub use crate::verified::ledger_sign::Signer;
+
 impl Signer for ed25519_dalek::SigningKey {
     fn author(&self) -> Author {
         Author::from(self)

@@ -33,14 +33,14 @@
 //! [`BlobMeta`], and pass that metadata to [`describe`]. No blob bytes are needed
 //! by the conversion itself.
 
-use crate::{CommitHash, ExportedItem, ItemId, ParentRef};
+use crate::verified::export_metadata::{Description, describe as project, id_bytes};
+use crate::{CommitHash, ExportedItem};
 use sedimentree_core::{
     blob::BlobMeta,
     fragment::{Fragment, InvalidFragment},
     id::SedimentreeId,
     loose_commit::{InvalidLooseCommit, LooseCommit, id::CommitId},
 };
-use std::collections::BTreeSet;
 use std::fmt;
 
 /// Sedimentree metadata describing one exported Stockfoil item.
@@ -58,12 +58,15 @@ pub enum Metadata {
 ///
 /// Standalone commits use their head and distinct parents. Fragments use their
 /// head, boundary set, and exported checkpoints (nonzero-depth members other
-/// than the head). Commit hashes are copied byte-for-byte into Sedimentree IDs.
+/// than the head). Commit hashes are copied byte-for-byte into the IDs passed
+/// to Sedimentree; Sedimentree applies its own checkpoint normalization.
 ///
 /// `item` should be an unmodified export from a [`crate::Ledger`] or
-/// [`crate::Document`]. `blob` must describe the exact bytes the application will
-/// store, including any encryption or additional framing. This function does
-/// not inspect those bytes or authenticate the export.
+/// [`crate::Document`]. The fragment checkpoint list is forwarded as supplied;
+/// the Ledger selects it when producing an export. `blob` must describe the
+/// exact bytes the application will store, including any encryption or
+/// additional framing. This function does not inspect those bytes or
+/// authenticate the export.
 ///
 /// # Errors
 ///
@@ -76,55 +79,35 @@ pub fn describe(
     item: &ExportedItem,
     blob: BlobMeta,
 ) -> Result<Metadata, Error> {
-    if item.id != item.meta.id {
-        return Err(Error::InvalidExport("item ID differs from bundle metadata"));
-    }
-    if item.members.is_empty() || item.members.len() != item.meta.members.len() {
-        return Err(Error::InvalidExport("inconsistent member count"));
-    }
-    match &item.id {
-        ItemId::Commit(hash) => {
-            if item.members.len() != 1 || item.members[0].0 != *hash {
-                return Err(Error::InvalidExport(
-                    "standalone commit must contain its head only",
-                ));
-            }
-            if !item.checkpoints.is_empty() {
-                return Err(Error::InvalidExport("standalone commit has checkpoints"));
-            }
-            let parents = item.meta.members[0]
-                .parents
-                .iter()
-                .map(|parent| match parent {
-                    ParentRef::External(hash) => Ok(commit_id(hash)),
-                    ParentRef::Member(_) => Err(Error::InvalidExport(
-                        "standalone commit has an internal parent",
-                    )),
-                })
-                .collect::<Result<BTreeSet<_>, _>>()?;
-            LooseCommit::new(tree, commit_id(hash), parents, blob)
-                .map(Metadata::Commit)
-                .map_err(Error::Commit)
-        }
-        ItemId::Fragment(range) => {
-            if !item.members.iter().any(|(hash, _)| *hash == range.head) {
-                return Err(Error::InvalidExport("fragment does not contain its head"));
-            }
-            Fragment::new(
-                tree,
-                commit_id(&range.head),
-                range.boundary.iter().map(commit_id).collect(),
-                &item.checkpoints.iter().map(commit_id).collect::<Vec<_>>(),
-                blob,
-            )
-            .map(Metadata::Fragment)
-            .map_err(Error::Fragment)
-        }
+    match project(&item.id, &item.meta, &item.members, &item.checkpoints)
+        .map_err(Error::InvalidExport)?
+    {
+        Description::Commit { head, parents } => LooseCommit::new(
+            tree,
+            commit_id(&head),
+            parents.iter().map(commit_id).collect(),
+            blob,
+        )
+        .map(Metadata::Commit)
+        .map_err(Error::Commit),
+        Description::Fragment {
+            head,
+            boundary,
+            checkpoints,
+        } => Fragment::new(
+            tree,
+            commit_id(&head),
+            boundary.iter().map(commit_id).collect(),
+            &checkpoints.iter().map(commit_id).collect::<Vec<_>>(),
+            blob,
+        )
+        .map(Metadata::Fragment)
+        .map_err(Error::Fragment),
     }
 }
 
 fn commit_id(hash: &CommitHash) -> CommitId {
-    CommitId::new(*hash.as_bytes())
+    CommitId::new(id_bytes(hash))
 }
 
 /// Failure to represent an export as Sedimentree metadata.

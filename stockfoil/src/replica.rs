@@ -1,3 +1,4 @@
+use crate::verified::replica_drive;
 use crate::{
     Author, Codec, CommitHash, Document, Draft, DriveError, Error, Export, ExportCursor, Follow,
     Materialization, Materializer, Progress, Received, Signed, Signer, WritePermissions,
@@ -66,47 +67,52 @@ impl<C: Codec, M: Materializer> Replica<C, M> {
         &mut self,
         edit: impl FnOnce(&mut M) -> Result<Option<Vec<u8>>, E>,
     ) -> Result<Option<Draft>, DriveError<M::Error, E>> {
-        if !self.working.is_current(self.document.ledger()) {
-            self.update().map_err(DriveError::with_edit_error)?;
-        }
-        self.working
-            .change(&mut self.document, &mut self.state, edit)
+        replica_drive::change_draft(&mut self.document, &mut self.working, &mut self.state, edit)
     }
     pub fn change<E: std::fmt::Display>(
         &mut self,
         signer: &impl Signer,
         edit: impl FnOnce(&mut M) -> Result<Option<Vec<u8>>, E>,
     ) -> Result<Option<CommitHash>, DriveError<M::Error, E>> {
-        if signer.author() != self.document.author() {
-            return Err(Error::Protocol("signer differs from local author").into());
-        }
-        let draft = self.change_draft(edit)?;
-        self.sign_drafts(signer)
-            .map_err(DriveError::with_edit_error)?;
-        Ok(draft.map(|d| d.hash))
+        replica_drive::change(
+            &mut self.document,
+            &mut self.working,
+            &mut self.state,
+            signer,
+            edit,
+        )
     }
     pub fn commit(&mut self, canonical: &[u8]) -> Result<Draft, DriveError<M::Error>> {
-        let draft = self.document.commit(canonical, None)?;
-        self.update()?;
-        Ok(draft)
+        replica_drive::commit(
+            &mut self.document,
+            &mut self.working,
+            &mut self.state,
+            canonical,
+        )
     }
     pub fn sign_drafts(&mut self, signer: &impl Signer) -> Result<Signed, DriveError<M::Error>> {
-        let result = self.document.sign_drafts(signer)?;
-        self.update()?;
-        Ok(result)
+        replica_drive::sign_drafts(
+            &mut self.document,
+            &mut self.working,
+            &mut self.state,
+            signer,
+        )
     }
     pub fn receive(&mut self, item: &[u8]) -> Result<(Received, Progress), DriveError<M::Error>> {
-        let received = self.document.receive(item)?;
-        let progress = self.update()?;
-        Ok((received, progress))
+        replica_drive::receive(&mut self.document, &mut self.working, &mut self.state, item)
     }
     pub fn set_permissions(
         &mut self,
         permissions: WritePermissions,
     ) -> Result<Progress, DriveError<M::Error>> {
-        self.document.set_permissions(permissions);
-        self.update()
+        replica_drive::set_permissions(
+            &mut self.document,
+            &mut self.working,
+            &mut self.state,
+            permissions,
+        )
     }
+    /// Plan an incrementally replayable export. See [`Document::export`].
     pub fn export(&self, cursor: &ExportCursor) -> Export<'_, C> {
         self.document.export(cursor)
     }

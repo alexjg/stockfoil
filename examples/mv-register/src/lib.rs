@@ -253,7 +253,7 @@ impl MvRegisterMap {
         let items = (0..export.len())
             .map(|i| export.item(i).map(|(_, bytes)| bytes))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((self.document().ledger().export(cursor), items))
+        Ok((export.into_plan(), items))
     }
     pub fn receive(&mut self, item: &[u8]) -> Result<Received> {
         let (outcome, _) = self.doc.receive(item)?;

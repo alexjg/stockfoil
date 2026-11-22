@@ -1,6 +1,58 @@
 use super::*;
 use crate::{Author, Signature};
 
+#[test]
+fn header_round_trip_keeps_evidence_only_signers_and_ordered_parent_slots() {
+    let mut value = meta();
+    // This author appears only in evidence, not in any member shape.
+    let signer = Author::from(&ed25519_dalek::SigningKey::from_bytes(&[3; 32]));
+    value.evidence.insert(
+        0,
+        Evidence {
+            author: signer,
+            member: 1,
+            signature: Signature::from([9u8; 64]),
+        },
+    );
+    let repeated = ParentRef::External(CommitHash::from([0x11; 32]));
+    value.members[1]
+        .parents
+        .extend([repeated.clone(), ParentRef::Member(0), repeated]);
+    let format = format();
+    let encoded = encode_header(&value, &format);
+    let decoded = decode_header(&encoded, &format, &Limits::default()).unwrap();
+    assert_eq!(decoded, value);
+}
+
+#[test]
+fn complete_header_round_trip_at_exact_limits_with_body_suffix() {
+    let metadata = meta();
+    let format = FormatId::new(&"x".repeat(128)).unwrap();
+    let (encoded, payload_len) =
+        crate::verified::wire_header_encode::encode(&metadata, format.as_str().as_bytes()).unwrap();
+    assert_eq!(encoded, encode_header(&metadata, &format));
+    let mut limits = Limits::default();
+    limits.max_header_bytes = payload_len;
+    limits.max_members = metadata.len();
+    limits.max_signatures = metadata.evidence.len();
+    limits.max_boundaries = 1;
+    limits.max_parents = metadata.members.iter().map(|m| m.parents.len()).sum();
+
+    let mut framed = encoded.clone();
+    framed.extend_from_slice(b"body not part of the header");
+    let end = header_len(&framed, &limits).unwrap().unwrap();
+    assert_eq!(end, encoded.len());
+    assert_eq!(
+        decode_header(&framed[..end], &format, &limits).unwrap(),
+        metadata
+    );
+    limits.max_header_bytes -= 1;
+    assert_eq!(
+        header_len(&framed, &limits),
+        Err(Error::Limit("header bytes"))
+    );
+}
+
 fn format() -> FormatId {
     FormatId::new("test/v1").unwrap()
 }

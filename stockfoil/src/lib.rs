@@ -681,11 +681,14 @@
 //! ### Exporting and Receiving Wire Items
 //!
 //! - **Exporting ([`ExportPlan`], [`ExportCursor`]):** Calling `export(&cursor)`
-//!   plans the minimal set of admitted items (standalone commits and fragments)
-//!   that a peer or storage backend has not yet acknowledged. Call
-//!   [`ExportPlan::acknowledge`] only after the destination has durably stored an
-//!   item, then save [`ExportPlan::cursor`]. [`ExportCursor::to_bytes`] serializes
-//!   the cursor in a versioned, graph-independent format.
+//!   returns the unacknowledged items of a replayable snapshot in dependency
+//!   order. It may include an old certificate needed for bootstrap. An empty
+//!   cursor requires no starting history; a nonempty cursor must name items
+//!   whose members remain admitted in matching history at the destination.
+//!   For a storage backend, acknowledge only after durable storage so that it
+//!   can supply those items later. Save [`ExportPlan::cursor`] with the
+//!   corresponding destination state; [`ExportCursor::to_bytes`] provides a
+//!   versioned, graph-independent encoding.
 //! - **Out-of-order arrivals and dependency parking ([`Received`], [`Queue`]):**
 //!   Network items can arrive before their parent commits or fragment boundaries.
 //!   When an item arrives early, `stockfoil` still verifies its wire format,
@@ -808,6 +811,7 @@ mod meta;
 mod queue;
 mod reader;
 mod signature;
+mod verified;
 mod verify;
 #[cfg(feature = "fuzzing")]
 pub mod wire;
@@ -829,11 +833,15 @@ pub use history::{
 };
 // Raw traversal machinery is internal; the fuzz harness still exercises it
 // directly against its independent model.
+#[cfg(all(test, not(feature = "fuzzing")))]
+pub(crate) use history::MaterializationCursor;
+#[cfg(all(test, not(feature = "fuzzing")))]
+pub(crate) use history::Vis;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub use history::{Batch as ChangeBatch, Change, Changes, MaterializationCursor, Vis};
-#[cfg(not(feature = "fuzzing"))]
-pub(crate) use history::{Batch as ChangeBatch, Changes, MaterializationCursor, Vis};
+#[cfg(all(test, not(feature = "fuzzing")))]
+pub(crate) use history::{Batch as ChangeBatch, Changes};
 #[cfg(feature = "fuzzing")]
 pub use meta::Evidence;
 pub use meta::{

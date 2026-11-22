@@ -485,6 +485,9 @@ IDs without storing payload bytes in memory:
 - **Export cursors (`ExportCursor`):**
   `plan.cursor` is a plain `ItemId[]` array. Use `encodeExportCursor(cursor)` and
   `decodeExportCursor(bytes)` to serialize and restore it from durable storage.
+  `export(cursor)` returns items in dependency order and may include an older
+  certificate as bootstrap. Reuse the cursor only with its corresponding
+  admitted state.
 
 ### Wasm Initialization (`stockfoil` vs. `stockfoil/slim`)
 

@@ -151,7 +151,7 @@ fn cap_evicts_oldest_across_different_dependencies_and_returns_context() {
     assert_eq!(evicted.id, ItemId::Commit(children[0].hash));
     assert_eq!(evicted.context, 100);
     assert_eq!(queue.len(), 2);
-    assert_eq!(queue.waiting.len(), 2);
+    assert_eq!(queue.test_waiting().len(), 2);
     assert!(!receiver.is_admitted(&children[0].hash));
     for parent in &parents {
         admit(&mut receiver, parent);
@@ -164,7 +164,7 @@ fn cap_evicts_oldest_across_different_dependencies_and_returns_context() {
     assert_eq!(contexts, [200, 300]);
     assert!(queue.poll(&mut receiver).is_none());
     assert!(queue.is_empty());
-    assert!(queue.waiting.is_empty());
+    assert!(queue.test_waiting().is_empty());
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn changing_dependencies_preserves_original_parking_age() {
     assert!(park(&mut queue, &mut receiver, &old, 0).is_none());
     assert!(park(&mut queue, &mut receiver, &young, 1).is_none());
     let missing = *queue
-        .waiting
+        .test_waiting()
         .keys()
         .find(|h| **h == p.hash || **h == q.hash)
         .unwrap();
@@ -189,6 +189,46 @@ fn changing_dependencies_preserves_original_parking_age() {
     assert_eq!(evicted.id, ItemId::Commit(old.hash));
     assert_eq!(evicted.context, 0);
     assert_eq!(queue.len(), 2);
+}
+
+#[test]
+fn staging_token_survives_dependency_reindex_and_release() {
+    let (mut sender, mut receiver) = (History::new(), History::new());
+    let p = item(&mut sender, &[], 1);
+    let q = item(&mut sender, &[], 2);
+    let child = item(&mut sender, &[p.hash, q.hash], 3);
+    let mut queue = Queue::new();
+    let mut op = verified(&receiver, &child);
+    let Next::Waiting(dep) = receiver.advance(&mut op) else {
+        panic!("expected a missing dependency");
+    };
+    let (first, second) = if dep == p.hash { (&p, &q) } else { (&q, &p) };
+    assert!(queue.push_staged(dep, 17, Some(91), op).unwrap().is_none());
+
+    admit(&mut receiver, first);
+    assert!(queue.poll_staged(&mut receiver).is_none());
+    assert_eq!(queue.missing().collect::<Vec<_>>(), vec![second.hash]);
+    admit(&mut receiver, second);
+    let (
+        QueueNext::Bind {
+            context,
+            op,
+            ticket,
+            member_count,
+        },
+        token,
+    ) = queue
+        .poll_staged(&mut receiver)
+        .expect("the reindexed item must be ready")
+    else {
+        panic!("expected bind");
+    };
+    assert_eq!(context, 17);
+    assert_eq!(token, Some(91));
+    assert_eq!(member_count, 1);
+    assert_eq!(op.request().map(|(current, _)| current), Some(ticket));
+    assert!(queue.is_empty());
+    assert!(!receiver.is_admitted(&child.hash));
 }
 
 #[test]
@@ -205,8 +245,15 @@ fn no_fifo_tombstones_accumulate_behind_a_permanently_missing_item() {
         admit(&mut receiver, &parent);
         assert_eq!(finish_one(&mut queue, &mut receiver).0, i as usize + 1);
         assert_eq!(queue.len(), 1);
-        assert_eq!(queue.waiting.len(), 1);
-        assert_eq!(queue.waiting.values().map(BTreeSet::len).sum::<usize>(), 1);
+        assert_eq!(queue.test_waiting().len(), 1);
+        assert_eq!(
+            queue
+                .test_waiting()
+                .values()
+                .map(BTreeSet::len)
+                .sum::<usize>(),
+            1
+        );
     }
 }
 
@@ -244,7 +291,7 @@ fn zero_cap_returns_the_incoming_item_without_retaining_it() {
     assert_eq!(evicted.id, ItemId::Commit(child.hash));
     assert_eq!(evicted.context, "staged payload");
     assert!(queue.is_empty());
-    assert!(queue.waiting.is_empty());
+    assert!(queue.test_waiting().is_empty());
     assert!(!receiver.is_admitted(&child.hash));
 }
 
@@ -288,7 +335,7 @@ fn ready_items_release_in_causal_order_and_duplicates_need_no_binding() {
     done.sort();
     assert_eq!(done, [2, 3]);
     assert!(queue.is_empty());
-    assert!(queue.waiting.is_empty());
+    assert!(queue.test_waiting().is_empty());
 }
 
 #[test]
@@ -304,7 +351,7 @@ fn invalid_push_and_age_exhaustion_do_not_evict_existing_entries() {
         Err(Error::Protocol(_))
     ));
     assert_eq!(queue.len(), 1);
-    queue.next = u64::MAX;
+    queue.test_exhaust_ages();
     let mut op = verified(&receiver, &child);
     let Next::Waiting(dep) = receiver.advance(&mut op) else {
         panic!("expected wait")
