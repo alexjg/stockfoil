@@ -209,7 +209,7 @@ pub(crate) fn new_ledger(
         parent_closed(history_model(&ledger.history_view())),
         ledger.author_view() == author,
         ledger.receive_options_view().format == format,
-        queue_model(&ledger.queue).2.dom().is_empty(),
+        queue_model(&ledger.queue).entries.dom().is_empty(),
 {
     let ledger = Ledger::new(format, author);
     proof { spec_refinement::new_ledger_model(&ledger, format, author); }
@@ -590,7 +590,7 @@ pub(crate) open spec fn kept_installed(
     initial: AbstractHistory,
     plan: &ExportPlan,
 ) -> bool {
-    forall|id: ItemId| #[trigger] export_plan_model(plan).1.contains(item_id_model(id)) ==>
+    forall|id: ItemId| #[trigger] export_plan_model(plan).kept.contains(item_id_model(id)) ==>
         contains_records(history_model(source), initial, certificate_members_of(source, id))
 }
 
@@ -662,9 +662,9 @@ pub(crate) fn acknowledge_export_slot(
     ensures match out {
         Ok(next_cursor) => {
             &&& acknowledge_slot_step(export_plan_model(old(plan)), index as int, export_plan_model(final(plan)))
-            &&& cursor_model(&next_cursor) == export_plan_model(final(plan)).3
+            &&& cursor_model(&next_cursor) == export_plan_model(final(plan)).cursor_after_acks
         },
-        Err(Error::OutOfRange(_)) => index >= export_plan_model(old(plan)).0.len() && *final(plan) == *old(plan),
+        Err(Error::OutOfRange(_)) => index >= export_plan_model(old(plan)).added.len() && *final(plan) == *old(plan),
         Err(_) => false,
     },
 {
@@ -880,12 +880,12 @@ pub(crate) fn deliver_export_delta<B: StagedBind>(
         forall|i: int| #![trigger offers[i]] 0 <= i < offers.len() ==>
             sync_delivery::verified_offer_for(offers[i], &items[i], old(receiver))
                 && spec_refinement::offer_fits_budget(&offers[i], budget),
-        queue_model(old(queue)).2.dom().len() + offers.len() <= queue_model(old(queue)).0,
-        ledger_drain::headroom_for_offers(old(receiver), queue_model(old(queue)).2.dom().len() + offers.len() as nat, budget),
+        queue_model(old(queue)).entries.dom().len() + offers.len() <= queue_model(old(queue)).capacity,
+        ledger_drain::headroom_for_offers(old(receiver), queue_model(old(queue)).entries.dom().len() + offers.len() as nat, budget),
     ensures out is Ok ==> {
         &&& forall|i: int| #![trigger items[i]] 0 <= i < items.len() ==>
             export_item_bundle(&items[i]).hashes.to_set().subset_of(history_model(final(receiver)).admitted)
-        &&& sync_snapshot::only_batch_entries(old(queue), items) ==> queue_model(final(queue)).2.dom().is_empty()
+        &&& sync_snapshot::only_batch_entries(old(queue), items) ==> queue_model(final(queue)).entries.dom().is_empty()
     },
 {
     let ghost before = *receiver;

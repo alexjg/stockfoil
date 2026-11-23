@@ -297,21 +297,26 @@ pub proof fn draft_insert_preserves_parent_closed(
 // Chapter 3: Wire Bundles (`AbstractBundle`), Authentication & Placement
 // ============================================================================
 //
-// A wire item is either a 1-commit standalone `(head, None)` or a multi-commit
-// compacted fragment `(head, Some(boundary))`.
+// A wire item is either a 1-commit standalone `Commit(hash)` or a multi-commit
+// compacted `Fragment { head, boundary }`.
 //   - Transitive authentication (`bytes_authenticate`): every member's hash
 //     equals `v1_commit_hash` over its author, resolved ordered parents, and
 //     canonical payload bytes; every signature row passes Ed25519; and every
 //     member `i` reaches—via an explicit increasing `Seq<int>` chain of
-//     in-bundle parent links—at least one signature by `members[i]`'s author.
+//     in-bundle parent links—at least one signature by `members[i].author`.
 //   - Canonical placement (`bundle_ready_to_admit`): already-known members
 //     match `m.commits`, all external parents and boundaries are in
 //     `m.admitted`, and fragment `boundary` equals `canonical_fragment_boundary`
 //     (first causal stops of leading-zero byte depth `>= commit_depth(head)`).
 
-/// Identity of an item: `(head, None)` for a standalone commit, or
-/// `(head, Some(boundary))` for a compacted fragment.
-pub type AbstractItemId = (CommitHash, Option<Set<CommitHash>>);
+/// Identity of an exported or received wire item.
+pub enum AbstractItemId {
+    Commit(CommitHash),
+    Fragment {
+        head: CommitHash,
+        boundary: Set<CommitHash>,
+    },
+}
 
 /// Parent reference inside a wire bundle's member list.
 pub enum AbstractParentRef {
@@ -321,11 +326,18 @@ pub enum AbstractParentRef {
     External(CommitHash),
 }
 
-/// Author and ordered parent links `(author, parents)` of one bundle member.
-pub type AbstractMember = (Author, Seq<AbstractParentRef>);
+/// Author and ordered parent links of one bundle member.
+pub struct AbstractMember {
+    pub author: Author,
+    pub parents: Seq<AbstractParentRef>,
+}
 
-/// One Ed25519 signature row `(author, target_member_index, signature_bytes)`.
-pub type AbstractSignature = (Author, nat, [u8; 64]);
+/// One Ed25519 signature row attached to a wire bundle.
+pub struct AbstractSignature {
+    pub author: Author,
+    pub member: nat,
+    pub signature: [u8; 64],
+}
 
 /// Mathematical representation of a decoded wire bundle and its member hashes.
 pub struct AbstractBundle {
@@ -352,28 +364,28 @@ pub open spec fn resolve_member_parents(
     earlier_hashes: Seq<CommitHash>,
     member: AbstractMember,
 ) -> Seq<CommitHash> {
-    member.1.map(|_j: int, p: AbstractParentRef| resolve_parent_ref(earlier_hashes, p))
+    member.parents.map(|_j: int, p: AbstractParentRef| resolve_parent_ref(earlier_hashes, p))
 }
 
 /// Every internal `Member(p)` reference points strictly earlier (`p < i`).
 pub open spec fn bundle_links_valid(members: Seq<AbstractMember>) -> bool {
-    forall|i: int, j: int| #![trigger members[i].1[j]]
-        0 <= i < members.len() && 0 <= j < members[i].1.len() ==>
-            match members[i].1[j] {
+    forall|i: int, j: int| #![trigger members[i].parents[j]]
+        0 <= i < members.len() && 0 <= j < members[i].parents.len() ==>
+            match members[i].parents[j] {
                 AbstractParentRef::Member(p) => (p as int) < i,
                 AbstractParentRef::External(_) => true,
             }
 }
 
 /// A strictly increasing chain of member indices `path[0] < path[1] < ... < path.last()`
-/// inside `members`, where each `members[path[k + 1]].1` (its parent list)
-/// directly contains `AbstractParentRef::Member(path[k])`.
+/// inside `members`, where each `members[path[k + 1]].parents` directly lists
+/// `AbstractParentRef::Member(path[k])`.
 pub open spec fn valid_in_bundle_path(members: Seq<AbstractMember>, path: Seq<int>) -> bool {
     &&& path.len() >= 1
     &&& forall|k: int| 0 <= k < path.len() ==> 0 <= #[trigger] path[k] < members.len()
     &&& forall|k: int| #![trigger path[k], path[k + 1]] 0 <= k < path.len() - 1 ==>
         path[k] < path[k + 1]
-            && members[path[k + 1]].1.contains(AbstractParentRef::Member(path[k] as nat))
+            && members[path[k + 1]].parents.contains(AbstractParentRef::Member(path[k] as nat))
 }
 
 /// Reflexive-transitive in-bundle causal reachability (a 1-element path `[i]`
@@ -398,7 +410,7 @@ pub proof fn in_bundle_reaches_step(
     ensures in_bundle_reaches(members, ancestor, descendant) == (
         (0 <= ancestor < members.len() && ancestor == descendant)
             || exists|p: int| 0 <= p < descendant
-                && #[trigger] members[descendant].1.contains(AbstractParentRef::Member(p as nat))
+                && #[trigger] members[descendant].parents.contains(AbstractParentRef::Member(p as nat))
                 && in_bundle_reaches(members, ancestor, p)
     ),
 {
@@ -417,13 +429,13 @@ pub proof fn in_bundle_reaches_step(
             assert(0 <= path[last_k] < members.len());
             assert(path[last_k] < path[last_k + 1]);
             assert(0 <= p < descendant);
-            assert(members[descendant].1.contains(AbstractParentRef::Member(p as nat)));
+            assert(members[descendant].parents.contains(AbstractParentRef::Member(p as nat)));
             assert forall|k: int| 0 <= k < prefix.len() implies 0 <= #[trigger] prefix[k] < members.len() by {
                 assert(prefix[k] == path[k]);
             }
             assert forall|k: int| #![trigger prefix[k], prefix[k + 1]] 0 <= k < prefix.len() - 1 implies
                 prefix[k] < prefix[k + 1]
-                    && members[prefix[k + 1]].1.contains(AbstractParentRef::Member(prefix[k] as nat)) by {
+                    && members[prefix[k + 1]].parents.contains(AbstractParentRef::Member(prefix[k] as nat)) by {
                 assert(prefix[k] == path[k] && prefix[k + 1] == path[k + 1]);
             }
             assert(valid_in_bundle_path(members, prefix) && prefix[0] == ancestor && prefix.last() == p);
@@ -434,11 +446,11 @@ pub proof fn in_bundle_reaches_step(
         let path = seq![ancestor];
         assert(valid_in_bundle_path(members, path) && path[0] == ancestor && path.last() == descendant);
     } else if exists|p: int| 0 <= p < descendant
-        && #[trigger] members[descendant].1.contains(AbstractParentRef::Member(p as nat))
+        && #[trigger] members[descendant].parents.contains(AbstractParentRef::Member(p as nat))
         && in_bundle_reaches(members, ancestor, p)
     {
         let p = choose|p: int| 0 <= p < descendant
-            && #[trigger] members[descendant].1.contains(AbstractParentRef::Member(p as nat))
+            && #[trigger] members[descendant].parents.contains(AbstractParentRef::Member(p as nat))
             && in_bundle_reaches(members, ancestor, p);
         let prefix = choose|prefix: Seq<int>|
             valid_in_bundle_path(members, prefix) && prefix[0] == ancestor && prefix.last() == p;
@@ -448,7 +460,7 @@ pub proof fn in_bundle_reaches_step(
         }
         assert forall|k: int| #![trigger path[k], path[k + 1]] 0 <= k < path.len() - 1 implies
             path[k] < path[k + 1]
-                && members[path[k + 1]].1.contains(AbstractParentRef::Member(path[k] as nat)) by {
+                && members[path[k + 1]].parents.contains(AbstractParentRef::Member(path[k] as nat)) by {
             if k < prefix.len() - 1 {
                 assert(path[k] == prefix[k] && path[k + 1] == prefix[k + 1]);
             } else {
@@ -461,25 +473,25 @@ pub proof fn in_bundle_reaches_step(
     }
 }
 
-/// Member `i` reaches at least one evidence signature by `members[i]`'s author.
+/// Member `i` reaches at least one evidence signature by `members[i].author`.
 pub open spec fn member_covered_by_evidence(
     members: Seq<AbstractMember>,
     evidence: Seq<AbstractSignature>,
     i: int,
 ) -> bool {
     exists|r: int| #![trigger evidence[r]] 0 <= r < evidence.len()
-        && evidence[r].0 == members[i].0
-        && in_bundle_reaches(members, i, evidence[r].1 as int)
+        && evidence[r].author == members[i].author
+        && in_bundle_reaches(members, i, evidence[r].member as int)
 }
 
 /// Transitive same-author Ed25519 signature coverage across `bundle`.
 pub(crate) open spec fn signatures_cover_members(bundle: AbstractBundle) -> bool {
     &&& forall|r: int| #![trigger bundle.evidence[r]] 0 <= r < bundle.evidence.len() ==>
-        bundle.evidence[r].1 < bundle.hashes.len()
+        bundle.evidence[r].member < bundle.hashes.len()
             && ed25519_signature_accepted(
-                bundle.evidence[r].0,
-                bundle.hashes[bundle.evidence[r].1 as int],
-                bundle.evidence[r].2,
+                bundle.evidence[r].author,
+                bundle.hashes[bundle.evidence[r].member as int],
+                bundle.evidence[r].signature,
             )
     &&& forall|i: int| 0 <= i < bundle.members.len() ==>
         #[trigger] member_covered_by_evidence(bundle.members, bundle.evidence, i)
@@ -492,7 +504,7 @@ pub(crate) open spec fn bytes_authenticate(bundle: AbstractBundle, payloads: Seq
     &&& bundle.hashes.no_duplicates()
     &&& forall|i: int| #![trigger bundle.hashes[i]] 0 <= i < bundle.hashes.len() ==>
         bundle.hashes[i] == v1_commit_hash(
-            bundle.members[i].0,
+            bundle.members[i].author,
             resolve_member_parents(bundle.hashes.take(i), bundle.members[i]),
             payloads[i],
         )
@@ -524,7 +536,7 @@ pub open spec fn prefix_external_parents(members: Seq<AbstractMember>, n: nat) -
         Set::empty()
     } else {
         prefix_external_parents(members, (n - 1) as nat).union(
-            row_external_parents(members[n - 1].1, members[n - 1].1.len()),
+            row_external_parents(members[n - 1].parents, members[n - 1].parents.len()),
         )
     }
 }
@@ -538,9 +550,9 @@ pub open spec fn bundle_external_parents(members: Seq<AbstractMember>) -> Set<Co
 /// that must already be admitted before `bundle` can be published.
 pub open spec fn bundle_dependencies(bundle: AbstractBundle) -> Set<CommitHash> {
     let external = bundle_external_parents(bundle.members);
-    match bundle.id.1 {
-        None => external,
-        Some(boundary) => external.union(boundary),
+    match bundle.id {
+        AbstractItemId::Commit(_) => external,
+        AbstractItemId::Fragment { boundary, .. } => external.union(boundary),
     }
 }
 
@@ -592,10 +604,9 @@ pub(crate) open spec fn canonical_fragment_boundary(
 
 /// Canonical §7.2 fragment placement of `bundle` against `m: AbstractHistory`.
 pub(crate) open spec fn fragment_fits_history(m: AbstractHistory, bundle: AbstractBundle) -> bool {
-    match bundle.id.1 {
-        None => true,
-        Some(boundary) => {
-            let head = bundle.id.0;
+    match bundle.id {
+        AbstractItemId::Commit(_) => true,
+        AbstractItemId::Fragment { head, boundary } => {
             let external = bundle_external_parents(bundle.members);
             let level = commit_depth(head);
             &&& forall|h: CommitHash| boundary.contains(h) ==> m.commits.contains_key(h)
@@ -614,7 +625,7 @@ pub open spec fn existing_members_match(m: AbstractHistory, bundle: AbstractBund
     &&& forall|i: int| #![trigger bundle.hashes[i]] 0 <= i < bundle.hashes.len()
         && m.commits.contains_key(bundle.hashes[i]) ==>
             m.commits[bundle.hashes[i]] == CommitRecord {
-                author: bundle.members[i].0,
+                author: bundle.members[i].author,
                 parents: resolve_member_parents(bundle.hashes.take(i), bundle.members[i]),
             }
 }
@@ -630,11 +641,19 @@ pub(crate) open spec fn bundle_ready_to_admit(m: AbstractHistory, bundle: Abstra
 // Chapter 4: Out-of-Order Queue (`AbstractQueue`), Parking, Eviction & Admit
 // ============================================================================
 
-/// One entry `(item_id, verified_bundle, dependency)` waiting in an `AbstractQueue`.
-pub type AbstractParkedEntry = (AbstractItemId, Option<AbstractBundle>, CommitHash);
+/// One entry waiting in an `AbstractQueue`.
+pub struct AbstractParkedEntry {
+    pub item_id: AbstractItemId,
+    pub bundle: Option<AbstractBundle>,
+    pub dependency: CommitHash,
+}
 
-/// Bounded FIFO dependency parking queue `(capacity, next_age, entries)`.
-pub type AbstractQueue = (nat, u64, Map<u64, AbstractParkedEntry>);
+/// Bounded FIFO dependency parking queue.
+pub struct AbstractQueue {
+    pub capacity: nat,
+    pub next_age: u64,
+    pub entries: Map<u64, AbstractParkedEntry>,
+}
 
 /// Observable outcome of offering a verified bundle to a replica.
 pub enum AbstractReceiveOutcome {
@@ -655,7 +674,7 @@ pub open spec fn bundle_records_installed(m: AbstractHistory, bundle: AbstractBu
         m.admitted.contains(bundle.hashes[i])
             && m.commits.contains_key(bundle.hashes[i])
             && m.commits[bundle.hashes[i]] == CommitRecord {
-                author: bundle.members[i].0,
+                author: bundle.members[i].author,
                 parents: resolve_member_parents(bundle.hashes.take(i), bundle.members[i]),
             }
 }
@@ -667,12 +686,12 @@ pub open spec fn parked_without_eviction(
     bundle: AbstractBundle,
     dependency: CommitHash,
 ) -> bool {
-    let age = before.1;
-    &&& !before.2.contains_key(age) && after.2.contains_key(age)
-    &&& after.2.dom() == before.2.dom().insert(age)
-    &&& after.2[age].1 == Some(bundle)
-    &&& after.2[age].2 == dependency
-    &&& forall|a: u64| #[trigger] before.2.contains_key(a) ==> after.2[a] == before.2[a]
+    let age = before.next_age;
+    &&& !before.entries.contains_key(age) && after.entries.contains_key(age)
+    &&& after.entries.dom() == before.entries.dom().insert(age)
+    &&& after.entries[age].bundle == Some(bundle)
+    &&& after.entries[age].dependency == dependency
+    &&& forall|a: u64| #[trigger] before.entries.contains_key(a) ==> after.entries[a] == before.entries[a]
 }
 
 /// `dropped` is the smallest age in `ages`.
@@ -688,16 +707,16 @@ pub open spec fn reported_eviction(
     waiting: CommitHash,
     evicted: AbstractItemId,
 ) -> bool {
-    &&& before.2.dom().len() == before.0
-    &&& if before.0 == 0 {
+    &&& before.entries.dom().len() == before.capacity
+    &&& if before.capacity == 0 {
         after == before && evicted == bundle.id
     } else {
         exists|dropped: u64|
-            oldest_age_in(before.2.dom(), dropped)
-                && before.2[dropped].0 == evicted
-                && after.2.dom() == before.2.dom().remove(dropped).insert(before.1)
-                && after.2[before.1].1 == Some(bundle)
-                && after.2[before.1].2 == waiting
+            oldest_age_in(before.entries.dom(), dropped)
+                && before.entries[dropped].item_id == evicted
+                && after.entries.dom() == before.entries.dom().remove(dropped).insert(before.next_age)
+                && after.entries[before.next_age].bundle == Some(bundle)
+                && after.entries[before.next_age].dependency == waiting
     }
 }
 
@@ -725,8 +744,8 @@ pub open spec fn ledger_receive_step(
                 && !after_m.admitted.contains(waiting)
                 && reported_eviction(before_q, after_q, incoming.unwrap(), waiting, evicted),
         AbstractReceiveOutcome::Admitted { primary_id, primary_hashes, published_incoming } =>
-            (forall|a: u64| #[trigger] after_q.2.contains_key(a) ==>
-                !after_m.admitted.contains(after_q.2[a].2))
+            (forall|a: u64| #[trigger] after_q.entries.contains_key(a) ==>
+                !after_m.admitted.contains(after_q.entries[a].dependency))
                 && (published_incoming ==> incoming is Some
                     && primary_id == incoming.unwrap().id
                     && primary_hashes == incoming.unwrap().hashes
@@ -751,9 +770,9 @@ pub open spec fn certificate_prerequisites(
             && exists|c: CommitHash| #[trigger] members.contains(c)
                 && m.commits.contains_key(c)
                 && m.commits[c].parents.contains(p));
-    match id.1 {
-        None => external,
-        Some(boundary) => external.union(boundary),
+    match id {
+        AbstractItemId::Commit(_) => external,
+        AbstractItemId::Fragment { boundary, .. } => external.union(boundary),
     }
 }
 
@@ -776,14 +795,13 @@ pub open spec fn retained_certificates_replayable(
             ==> exists|j: int| 0 <= j < i && cert_members[j].contains(p)
 }
 
-/// Abstract state `(added, kept, retired, cursor_after_acks)` of a captured
-/// incremental `ExportPlan`.
-pub type AbstractExportPlan = (
-    Seq<AbstractItemId>,
-    ISet<AbstractItemId>,
-    Seq<AbstractItemId>,
-    ISet<AbstractItemId>,
-);
+/// Abstract state of a captured incremental `ExportPlan`.
+pub struct AbstractExportPlan {
+    pub added: Seq<AbstractItemId>,
+    pub kept: ISet<AbstractItemId>,
+    pub retired: Seq<AbstractItemId>,
+    pub cursor_after_acks: ISet<AbstractItemId>,
+}
 
 /// Cursor-filtering specification of capturing an `AbstractExportPlan` against
 /// an acknowledged `cursor` set.
@@ -791,26 +809,27 @@ pub open spec fn export_filters_cursor(
     cursor: ISet<AbstractItemId>,
     plan: AbstractExportPlan,
 ) -> bool {
-    &&& forall|i: int| #![trigger plan.0[i]] 0 <= i < plan.0.len() ==> !cursor.contains(plan.0[i])
-    &&& plan.1.subset_of(cursor)
-    &&& forall|i: int| #![trigger plan.2[i]] 0 <= i < plan.2.len() ==>
-        cursor.contains(plan.2[i]) && !plan.1.contains(plan.2[i])
-    &&& plan.3 == plan.1
+    &&& forall|i: int| #![trigger plan.added[i]] 0 <= i < plan.added.len() ==>
+        !cursor.contains(plan.added[i])
+    &&& plan.kept.subset_of(cursor)
+    &&& forall|i: int| #![trigger plan.retired[i]] 0 <= i < plan.retired.len() ==>
+        cursor.contains(plan.retired[i]) && !plan.kept.contains(plan.retired[i])
+    &&& plan.cursor_after_acks == plan.kept
 }
 
 /// Acknowledging slot `index` preserves the captured plan's items and adds
-/// `before.0[index]` into `after.3` (`cursor_after_acks`).
+/// `before.added[index]` into `after.cursor_after_acks`.
 pub open spec fn acknowledge_slot_step(
     before: AbstractExportPlan,
     index: int,
     after: AbstractExportPlan,
 ) -> bool {
-    &&& 0 <= index < before.0.len()
-    &&& after.0 == before.0
-    &&& after.1 == before.1
-    &&& after.2 == before.2
-    &&& after.3.contains(before.0[index])
-    &&& before.3.subset_of(after.3)
+    &&& 0 <= index < before.added.len()
+    &&& after.added == before.added
+    &&& after.kept == before.kept
+    &&& after.retired == before.retired
+    &&& after.cursor_after_acks.contains(before.added[index])
+    &&& before.cursor_after_acks.subset_of(after.cursor_after_acks)
 }
 
 /// Dependency-first replayability of a planned bundle sequence `bundles` on top
@@ -919,18 +938,21 @@ pub enum AbstractWritePermission {
     Bounded(Seq<CommitHash>),
 }
 
-/// Per-author write permissions `(listed_authors, unlisted_fallback)`.
-pub type AbstractWritePermissions = (Map<Author, AbstractWritePermission>, AbstractWritePermission);
+/// Per-author write permissions plus the fallback rule for unlisted authors.
+pub struct AbstractWritePermissions {
+    pub listed: Map<Author, AbstractWritePermission>,
+    pub unlisted: AbstractWritePermission,
+}
 
 /// Effective rule for `author` under `policy`.
 pub open spec fn permission_rule(
     policy: AbstractWritePermissions,
     author: Author,
 ) -> AbstractWritePermission {
-    if policy.0.contains_key(author) {
-        policy.0[author]
+    if policy.listed.contains_key(author) {
+        policy.listed[author]
     } else {
-        policy.1
+        policy.unlisted
     }
 }
 
@@ -1078,9 +1100,18 @@ pub proof fn selected_view_agrees(
     assert(authorized_past_of(a, heads, policy) =~= authorized_past_of(b, heads, policy));
 }
 
-/// Sedimentree constructor inputs: `(head, parents, None)` for a standalone
-/// commit, or `(head, boundary, Some(checkpoints))` for a fragment.
-pub type AbstractSedimentreeDescription = (CommitHash, Set<CommitHash>, Option<Seq<CommitHash>>);
+/// Sedimentree constructor inputs projected from an exported bundle.
+pub enum AbstractSedimentreeDescription {
+    Commit {
+        head: CommitHash,
+        parents: Set<CommitHash>,
+    },
+    Fragment {
+        head: CommitHash,
+        boundary: Set<CommitHash>,
+        checkpoints: Seq<CommitHash>,
+    },
+}
 
 /// Nonzero-depth non-head members of a fragment, in member order.
 pub(crate) open spec fn fragment_checkpoints(head: CommitHash, hashes: Seq<CommitHash>) -> Seq<CommitHash>
@@ -1099,17 +1130,16 @@ pub(crate) open spec fn fragment_checkpoints(head: CommitHash, hashes: Seq<Commi
 pub(crate) open spec fn describe_bundle_for_sedimentree(
     bundle: AbstractBundle,
 ) -> AbstractSedimentreeDescription {
-    match bundle.id.1 {
-        None => (
-            bundle.id.0,
-            row_external_parents(bundle.members[0].1, bundle.members[0].1.len()),
-            None,
-        ),
-        Some(boundary) => (
-            bundle.id.0,
+    match bundle.id {
+        AbstractItemId::Commit(hash) => AbstractSedimentreeDescription::Commit {
+            head: hash,
+            parents: row_external_parents(bundle.members[0].parents, bundle.members[0].parents.len()),
+        },
+        AbstractItemId::Fragment { head, boundary } => AbstractSedimentreeDescription::Fragment {
+            head,
             boundary,
-            Some(fragment_checkpoints(bundle.id.0, bundle.hashes)),
-        ),
+            checkpoints: fragment_checkpoints(head, bundle.hashes),
+        },
     }
 }
 

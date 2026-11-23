@@ -105,7 +105,10 @@ pub(crate) closed spec fn model(history: &History) -> AbstractHistory {
 }
 
 pub(crate) closed spec fn abstract_item_id(id: ItemId) -> AbstractItemId {
-    item_view(id)
+    match id {
+        ItemId::Commit(h) => AbstractItemId::Commit(h),
+        ItemId::Fragment(r) => AbstractItemId::Fragment { head: r.head, boundary: r.boundary@ },
+    }
 }
 
 pub(crate) open spec fn parent_ref_model(p: ParentRef) -> AbstractParentRef {
@@ -116,7 +119,10 @@ pub(crate) open spec fn parent_ref_model(p: ParentRef) -> AbstractParentRef {
 }
 
 pub(crate) open spec fn member_model(m: MemberShape) -> AbstractMember {
-    (m.author, m.parents@.map(|_j: int, p: ParentRef| parent_ref_model(p)))
+    AbstractMember {
+        author: m.author,
+        parents: m.parents@.map(|_j: int, p: ParentRef| parent_ref_model(p)),
+    }
 }
 
 pub(crate) open spec fn abstract_members(members: Seq<MemberShape>) -> Seq<AbstractMember> {
@@ -124,7 +130,11 @@ pub(crate) open spec fn abstract_members(members: Seq<MemberShape>) -> Seq<Abstr
 }
 
 pub(crate) open spec fn sig_model(e: Evidence) -> AbstractSignature {
-    (e.author, e.member as nat, e.signature.0)
+    AbstractSignature {
+        author: e.author,
+        member: e.member as nat,
+        signature: e.signature.0,
+    }
 }
 
 pub(crate) open spec fn bundle_from_parts(meta: &BundleMeta, hashes: Seq<CommitHash>) -> AbstractBundle {
@@ -152,22 +162,22 @@ pub(crate) closed spec fn bundle_from_admission(op: &Admission) -> Option<Abstra
 }
 
 pub(crate) open spec fn entry_model(entry: Entry<ItemId>) -> AbstractParkedEntry {
-    (
-        abstract_item_id(entry.op.driver_view().session_view().metadata().unwrap().id),
-        bundle_from_admission(&entry.op),
-        entry.dependency,
-    )
+    AbstractParkedEntry {
+        item_id: abstract_item_id(entry.op.driver_view().session_view().metadata().unwrap().id),
+        bundle: bundle_from_admission(&entry.op),
+        dependency: entry.dependency,
+    }
 }
 
 pub(crate) closed spec fn queue_view_model(queue: &Queue<ItemId>) -> AbstractQueue {
-    (
-        queue.capacity_view() as nat,
-        queue.next_age(),
-        Map::new(
+    AbstractQueue {
+        capacity: queue.capacity_view() as nat,
+        next_age: queue.next_age(),
+        entries: Map::new(
             queue.entries_view().dom(),
             |age: u64| entry_model(queue.entries_view()[age]),
         ),
-    )
+    }
 }
 
 pub(crate) closed spec fn abstract_receive_outcome(
@@ -197,12 +207,35 @@ pub(crate) closed spec fn abstract_receive_outcome(
     }
 }
 
+pub(crate) open spec fn cursor_item_to_abstract(key: CursorItem) -> AbstractItemId {
+    match key.1 {
+        None => AbstractItemId::Commit(key.0),
+        Some(boundary) => AbstractItemId::Fragment { head: key.0, boundary },
+    }
+}
+
+pub(crate) open spec fn abstract_to_cursor_item(aid: AbstractItemId) -> CursorItem {
+    match aid {
+        AbstractItemId::Commit(h) => (h, None),
+        AbstractItemId::Fragment { head, boundary } => (head, Some(boundary)),
+    }
+}
+
+pub(crate) open spec fn map_cursor_set(items: ISet<CursorItem>) -> ISet<AbstractItemId> {
+    ISet::new(|aid: AbstractItemId| items.contains(abstract_to_cursor_item(aid)))
+}
+
 pub(crate) closed spec fn abstract_cursor(cursor: &ExportCursor) -> ISet<AbstractItemId> {
-    cursor.items_view()
+    map_cursor_set(cursor.items_view())
 }
 
 pub(crate) closed spec fn abstract_export_plan(plan: &ExportPlan) -> AbstractExportPlan {
-    (plan.added_ids(), plan.kept_ids(), plan.retired_ids(), plan.cursor_view())
+    AbstractExportPlan {
+        added: plan.added_ids().map(|_i: int, k: CursorItem| cursor_item_to_abstract(k)),
+        kept: map_cursor_set(plan.kept_ids()),
+        retired: plan.retired_ids().map(|_i: int, k: CursorItem| cursor_item_to_abstract(k)),
+        cursor_after_acks: map_cursor_set(plan.cursor_view()),
+    }
 }
 
 pub(crate) open spec fn perm_model(perm: WritePermission) -> AbstractWritePermission {
@@ -214,19 +247,26 @@ pub(crate) open spec fn perm_model(perm: WritePermission) -> AbstractWritePermis
 }
 
 pub(crate) closed spec fn abstract_permissions(permissions: &WritePermissions) -> AbstractWritePermissions {
-    (
-        Map::new(
+    AbstractWritePermissions {
+        listed: Map::new(
             permissions.authors().dom(),
             |a: Author| perm_model(permissions.authors()[a]),
         ),
-        perm_model(permissions.fallback()),
-    )
+        unlisted: perm_model(permissions.fallback()),
+    }
 }
 
 pub(crate) closed spec fn abstract_description(desc: Description<'_>) -> AbstractSedimentreeDescription {
     match desc {
-        Description::Commit { head, parents } => (head, parents@, None),
-        Description::Fragment { head, boundary, checkpoints } => (head, boundary@, Some(checkpoints@)),
+        Description::Commit { head, parents } => AbstractSedimentreeDescription::Commit {
+            head,
+            parents: parents@,
+        },
+        Description::Fragment { head, boundary, checkpoints } => AbstractSedimentreeDescription::Fragment {
+            head,
+            boundary: boundary@,
+            checkpoints: checkpoints@,
+        },
     }
 }
 
@@ -546,14 +586,14 @@ pub(crate) proof fn new_ledger_model(
         parent_closed(history_model(&ledger.history_view())),
         ledger.author_view() == author,
         ledger.receive_options_view().format == format,
-        queue_model(&ledger.queue).2.dom().is_empty(),
+        queue_model(&ledger.queue).entries.dom().is_empty(),
 {
     ledger.representation();
     ledger.author_facts();
     ledger.receive_options_facts();
     ledger.new_queue_facts(format, author);
     ledger.queue.len_facts();
-    assert(queue_view_model(&ledger.queue).2.dom() =~= ledger.queue.entries_view().dom());
+    assert(queue_view_model(&ledger.queue).entries.dom() =~= ledger.queue.entries_view().dom());
     empty_history_model(&ledger.history);
 }
 
@@ -1010,13 +1050,13 @@ proof fn abstract_links_match(members: Seq<MemberShape>)
 {
     let abs = abstract_members(members);
     if links_valid(members) {
-        assert forall|i: int, j: int| #![trigger abs[i].1[j]]
-            0 <= i < abs.len() && 0 <= j < abs[i].1.len() implies
-                match abs[i].1[j] {
+        assert forall|i: int, j: int| #![trigger abs[i].parents[j]]
+            0 <= i < abs.len() && 0 <= j < abs[i].parents.len() implies
+                match abs[i].parents[j] {
                     AbstractParentRef::Member(p) => (p as int) < i,
                     AbstractParentRef::External(_) => true,
                 } by {
-            assert(abs[i].1[j] == parent_ref_model(members[i].parents[j]));
+            assert(abs[i].parents[j] == parent_ref_model(members[i].parents[j]));
         }
     }
     if bundle_links_valid(abs) {
@@ -1026,7 +1066,7 @@ proof fn abstract_links_match(members: Seq<MemberShape>)
                     ParentRef::Member(p) => p < i,
                     ParentRef::External(_) => true,
                 } by {
-            assert(abs[i].1[j] == parent_ref_model(members[i].parents[j]));
+            assert(abs[i].parents[j] == parent_ref_model(members[i].parents[j]));
         }
     }
 }
@@ -1058,8 +1098,8 @@ proof fn member_graph_reaches_to_bundle_path(
         let p = choose|p: int| 0 <= p < d && g[d].contains(p) && graph::reaches(g, a, p);
         let j = choose|j: int| 0 <= j < members[d].parents.len()
             && members[d].parents@[j] == ParentRef::Member(p as usize);
-        assert(abs[d].1[j] == AbstractParentRef::Member(p as nat));
-        abs[d].1.lemma_index_contains(j);
+        assert(abs[d].parents[j] == AbstractParentRef::Member(p as nat));
+        abs[d].parents.lemma_index_contains(j);
         let prefix = member_graph_reaches_to_bundle_path(members, a, p);
         let path = prefix.push(d);
         assert forall|k: int| 0 <= k < path.len() implies 0 <= #[trigger] path[k] < abs.len() by {
@@ -1067,7 +1107,7 @@ proof fn member_graph_reaches_to_bundle_path(
         }
         assert forall|k: int| #![trigger path[k], path[k + 1]] 0 <= k < path.len() - 1 implies
             path[k] < path[k + 1]
-                && abs[path[k + 1]].1.contains(AbstractParentRef::Member(path[k] as nat)) by {
+                && abs[path[k + 1]].parents.contains(AbstractParentRef::Member(path[k] as nat)) by {
             if k < prefix.len() - 1 {
                 assert(path[k] == prefix[k] && path[k + 1] == prefix[k + 1]);
             } else {
@@ -1092,11 +1132,11 @@ proof fn evidence_covers(value: &Verified)
     value.evidence_facts();
     crate::coverage_output_refinement::emitted_facts(members, evidence, retained);
     assert forall|r: int| #![trigger b.evidence[r]] 0 <= r < b.evidence.len() implies
-        b.evidence[r].1 < b.hashes.len()
+        b.evidence[r].member < b.hashes.len()
             && crate::spec::ed25519_signature_accepted(
-                b.evidence[r].0,
-                b.hashes[b.evidence[r].1 as int],
-                b.evidence[r].2,
+                b.evidence[r].author,
+                b.hashes[b.evidence[r].member as int],
+                b.evidence[r].signature,
             ) by {
         assert(b.evidence[r] == sig_model(evidence[r]));
     }
@@ -1111,8 +1151,8 @@ proof fn evidence_covers(value: &Verified)
         assert(b.evidence[ri] == sig_model(evidence[ri]));
         assert(b.members[i] == member_model(members[i]));
         let path = member_graph_reaches_to_bundle_path(members, i, evidence[ri].member as int);
-        assert(valid_in_bundle_path(b.members, path) && path[0] == i && path.last() == b.evidence[ri].1 as int);
-        assert(in_bundle_reaches(b.members, i, b.evidence[ri].1 as int));
+        assert(valid_in_bundle_path(b.members, path) && path[0] == i && path.last() == b.evidence[ri].member as int);
+        assert(in_bundle_reaches(b.members, i, b.evidence[ri].member as int));
     }
 }
 
@@ -1147,7 +1187,7 @@ pub(crate) proof fn authenticated_offer(
     let shapes = value.meta.members@;
     assert forall|i: int| #![trigger b.hashes[i]] 0 <= i < b.hashes.len() implies
         b.hashes[i] == v1_commit_hash(
-            b.members[i].0,
+            b.members[i].author,
             resolve_member_parents(b.hashes.take(i), b.members[i]),
             body[i],
         ) by {
@@ -1453,7 +1493,7 @@ proof fn existing_matches_iff_received_matches(history: &History, value: &Verifi
         assert forall|i: int| #![trigger b.hashes[i]] 0 <= i < b.hashes.len()
             && model(history).commits.contains_key(b.hashes[i]) implies
             model(history).commits[b.hashes[i]] == (CommitRecord {
-                author: b.members[i].0,
+                author: b.members[i].author,
                 parents: resolve_member_parents(b.hashes.take(i), b.members[i]),
             }) by {
             assert(b.members[i] == member_model(shapes[i]));
@@ -1569,7 +1609,7 @@ proof fn installed_matches_abstract(history: &History, op: Admission)
         model(history).admitted.contains(b.hashes[i])
             && model(history).commits.contains_key(b.hashes[i])
             && model(history).commits[b.hashes[i]] == (CommitRecord {
-                author: b.members[i].0,
+                author: b.members[i].author,
                 parents: resolve_member_parents(b.hashes.take(i), b.members[i]),
             }) by {
         hs.lemma_index_contains(i);
@@ -1611,8 +1651,8 @@ pub(crate) proof fn ledger_observations(
     ready_history_is_closed(&after.history);
     let q0 = queue_view_model(&before.queue);
     let q1 = queue_view_model(&after.queue);
-    assert(q0.2.dom() =~= before.queue.entries_view().dom());
-    assert(q1.2.dom() =~= after.queue.entries_view().dom());
+    assert(q0.entries.dom() =~= before.queue.entries_view().dom());
+    assert(q1.entries.dom() =~= after.queue.entries_view().dom());
     match result {
         Ok(Received::Waiting(dep)) => {
             let age = before.queue.next_age();
@@ -1620,7 +1660,7 @@ pub(crate) proof fn ledger_observations(
             assert(same_operation(input, after.queue.entries_view()[age].op));
             assert(after.queue.entries_view()[age].op.driver_view().session_view().verified_view() is Some);
             assert(offer_bundle(&input) is Some);
-            assert forall|a: u64| #[trigger] q0.2.contains_key(a) implies q1.2[a] == q0.2[a] by {
+            assert forall|a: u64| #[trigger] q0.entries.contains_key(a) implies q1.entries[a] == q0.entries[a] by {
                 assert(before.queue.entries_view().contains_key(a));
                 assert(after.queue.entries_view()[a] == before.queue.entries_view()[a]);
             }
@@ -1637,21 +1677,21 @@ pub(crate) proof fn ledger_observations(
             } else {
                 let old_e = before.queue.entries_view();
                 let dropped = crate::queue::oldest(old_e.dom());
-                assert(oldest_age_in(q0.2.dom(), dropped));
+                assert(oldest_age_in(q0.entries.dom(), dropped));
                 same_item_iff_abstract_eq(
                     &evicted,
                     &old_e[dropped].op.driver_view().session_view().metadata().unwrap().id,
                 );
-                assert(q0.2[dropped].0 == abstract_item_id(evicted));
+                assert(q0.entries[dropped].item_id == abstract_item_id(evicted));
                 let fresh = before.queue.next_age();
-                assert(q1.2.dom() =~= q0.2.dom().remove(dropped).insert(fresh));
-                assert(q1.2[fresh].1 == offer_bundle(&input));
-                assert(q1.2[fresh].2 == waiting);
+                assert(q1.entries.dom() =~= q0.entries.dom().remove(dropped).insert(fresh));
+                assert(q1.entries[fresh].bundle == offer_bundle(&input));
+                assert(q1.entries[fresh].dependency == waiting);
             }
         },
         Ok(Received::Admitted { items, .. }) => {
-            assert forall|a: u64| #[trigger] q1.2.contains_key(a) implies
-                !model(&after.history).admitted.contains(q1.2[a].2) by {
+            assert forall|a: u64| #[trigger] q1.entries.contains_key(a) implies
+                !model(&after.history).admitted.contains(q1.entries[a].dependency) by {
                 assert(after.queue.entries_view().contains_key(a));
                 after.queue.missing_for_entry(a);
             }
@@ -1878,7 +1918,8 @@ pub(crate) proof fn kept_installed_matches_concrete(
 {
     assert forall|id: ItemId| #[trigger] plan.kept_ids().contains(item_view(id)) implies
         sync_snapshot::installed(source, initial, concrete_certificate_members(source, id)) by {
-        assert(export_plan_model(plan).1.contains(item_id_model(id)));
+        assert(abstract_to_cursor_item(abstract_item_id(id)) == item_view(id));
+        assert(export_plan_model(plan).kept.contains(item_id_model(id)));
         assert(contains_records(model(source), model(initial), certificate_members_of(source, id)));
         assert forall|h: CommitHash| #[trigger] concrete_certificate_members(source, id).contains(h) implies
             initial.admitted_hashes().contains(h) && sync_snapshot::known_and_equal(source, initial, h) by {
@@ -1904,15 +1945,21 @@ pub(crate) proof fn export_delta_filters_cursor(
     plan.cursor_facts();
     let pm = abstract_export_plan(plan);
     let cm = abstract_cursor(cursor);
-    assert forall|i: int| #![trigger pm.0[i]] 0 <= i < pm.0.len() implies !cm.contains(pm.0[i]) by {
+    assert forall|i: int| #![trigger pm.added[i]] 0 <= i < pm.added.len() implies !cm.contains(pm.added[i]) by {
         assert(0 <= positions[i] < full.added@.len());
         assert(plan.added@[i] == full.added@[positions[i]]);
+        let k = plan.added_ids()[i];
+        assert(k == item_view(full.added@[positions[i]].id));
+        assert(!cursor.items_view().contains(k));
+        assert(abstract_to_cursor_item(cursor_item_to_abstract(k)) == k);
     }
-    assert forall|i: int| #![trigger pm.2[i]] 0 <= i < pm.2.len() implies
-        cm.contains(pm.2[i]) && !pm.1.contains(pm.2[i]) by {
+    assert forall|i: int| #![trigger pm.retired[i]] 0 <= i < pm.retired.len() implies
+        cm.contains(pm.retired[i]) && !pm.kept.contains(pm.retired[i]) by {
+        let k = plan.retired_ids()[i];
         plan.retired_ids().lemma_index_contains(i);
         plan.retired_ids().to_set_ensures();
-        assert(plan.retired_ids().to_set().to_iset().contains(pm.2[i]));
+        assert(plan.retired_ids().to_set().to_iset().contains(k));
+        assert(abstract_to_cursor_item(cursor_item_to_abstract(k)) == k);
     }
     assert forall|k: CursorItem| plan.cursor_view().contains(k) == plan.kept_ids().contains(k) by {
         if plan.cursor_view().contains(k) && !plan.kept_ids().contains(k) {
@@ -1923,12 +1970,12 @@ pub(crate) proof fn export_delta_filters_cursor(
             assert(!plan.acknowledgement_flags()[i]);
         }
     }
-    assert(pm.3 =~= pm.1);
+    assert(pm.cursor_after_acks =~= pm.kept);
 }
 
 pub(crate) proof fn acknowledge_out_of_range(plan: &ExportPlan, index: usize)
     requires plan_flags_aligned(plan), index >= plan.acknowledgement_flags().len(),
-    ensures index >= export_plan_model(plan).0.len(),
+    ensures index >= export_plan_model(plan).added.len(),
 {}
 
 #[verifier::spinoff_prover]
@@ -1946,7 +1993,7 @@ pub(crate) proof fn acknowledged_slot_in_cursor(
         next_cursor.items_view() == after.cursor_view(),
     ensures
         acknowledge_slot_step(export_plan_model(before), index as int, export_plan_model(after)),
-        cursor_model(next_cursor) == export_plan_model(after).3,
+        cursor_model(next_cursor) == export_plan_model(after).cursor_after_acks,
 {
     before.cursor_facts();
     after.cursor_facts();
@@ -1954,25 +2001,31 @@ pub(crate) proof fn acknowledged_slot_in_cursor(
     let target = after.added_ids()[index as int];
     assert(after.acknowledgement_flags()[index as int]);
     assert(after.cursor_view().contains(target));
+    assert(abstract_to_cursor_item(cursor_item_to_abstract(target)) == target);
+    assert(abstract_export_plan(after).cursor_after_acks.contains(abstract_export_plan(before).added[index as int]));
     assert forall|aid: AbstractItemId|
-        abstract_export_plan(before).3.contains(aid) implies
-            abstract_export_plan(after).3.contains(aid) by {
-        if !before.kept_ids().contains(aid) {
+        abstract_export_plan(before).cursor_after_acks.contains(aid) implies
+            abstract_export_plan(after).cursor_after_acks.contains(aid) by {
+        let k = abstract_to_cursor_item(aid);
+        if !before.kept_ids().contains(k) {
             let i = choose|i: int| #![trigger before.added_ids()[i]]
                 0 <= i < before.added_ids().len()
                     && i < before.acknowledgement_flags().len()
                     && before.acknowledgement_flags()[i]
-                    && before.added_ids()[i] == aid;
-            assert(after.added_ids()[i] == aid);
+                    && before.added_ids()[i] == k;
+            assert(after.added_ids()[i] == k);
             assert(after.acknowledgement_flags()[i]);
         }
     }
+    assert(abstract_cursor(next_cursor) =~= abstract_export_plan(after).cursor_after_acks);
 }
 
 pub(crate) proof fn restored_cursor_matches_model(cursor: &ExportCursor, restored: &ExportCursor)
     requires restored.items_view() == cursor.items_view(),
     ensures cursor_model(restored) == cursor_model(cursor),
-{}
+{
+    assert(abstract_cursor(restored) =~= abstract_cursor(cursor));
+}
 
 #[verifier::spinoff_prover]
 pub(crate) proof fn identity_order(initial: &History, items: Seq<ExportItem>)
@@ -2158,8 +2211,8 @@ pub(crate) proof fn prepare_deliver_delta(
     requires
         valid_history(source),
         kept_installed(source, history_model(receiver), plan),
-        queue_model(queue).2.dom().len() + offers_len <= queue_model(queue).0,
-        ledger_drain::headroom_for_offers(receiver, queue_model(queue).2.dom().len() + offers_len as nat, budget),
+        queue_model(queue).entries.dom().len() + offers_len <= queue_model(queue).capacity,
+        ledger_drain::headroom_for_offers(receiver, queue_model(queue).entries.dom().len() + offers_len as nat, budget),
     ensures
         source.topology.valid(),
         concrete_kept_installed(source, receiver, plan),
@@ -2172,7 +2225,7 @@ pub(crate) proof fn prepare_deliver_delta(
     prepare_export(source);
     kept_installed_matches_concrete(source, receiver, plan);
     queue.len_facts();
-    assert(queue_view_model(queue).2.dom() =~= queue.entries_view().dom());
+    assert(queue_view_model(queue).entries.dom() =~= queue.entries_view().dom());
 }
 
 pub(crate) proof fn delivered_delta_in_model(
@@ -2185,10 +2238,10 @@ pub(crate) proof fn delivered_delta_in_model(
     ensures
         forall|i: int| #![trigger items[i]] 0 <= i < items.len() ==>
             export_item_bundle(&items[i]).hashes.to_set().subset_of(history_model(receiver).admitted),
-        queue.len_view() == 0 ==> queue_model(queue).2.dom().is_empty(),
+        queue.len_view() == 0 ==> queue_model(queue).entries.dom().is_empty(),
 {
     queue.len_facts();
-    assert(queue_view_model(queue).2.dom() =~= queue.entries_view().dom());
+    assert(queue_view_model(queue).entries.dom() =~= queue.entries_view().dom());
 }
 
 #[verifier::spinoff_prover]

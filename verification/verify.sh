@@ -19,15 +19,25 @@ if [[ $# -gt 1 || ( $# -eq 1 && $1 != --mutation-only ) ]]; then
     echo "Usage: $0 [--mutation-only]" >&2
     exit 2
 fi
+thread_args=()
+if [[ -n ${VERUS_NUM_THREADS:-} ]]; then
+    thread_args=(--num-threads "$VERUS_NUM_THREADS")
+elif [[ -r /proc/meminfo ]]; then
+    mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
+    if [[ -n $mem_kb && $mem_kb -lt 12582912 ]]; then
+        thread_args=(--num-threads 1)
+    fi
+fi
+
 python3 "$root/verification/check_trusted.py"
 if [[ $# -eq 0 ]]; then
     echo "Verifying original suite with --no-cheating"
     "$verus_bin" --crate-type lib --edition 2024 --no-cheating --triggers-mode silent \
-        "$root/verification/main.rs"
+        "${thread_args[@]}" "$root/verification/main.rs"
 fi
 
 dependency_args=$(python3 "$root/verification/blake3_args.py")
 mapfile -t dependency_args <<< "$dependency_args"
 echo "Verifying full suite with the enumerated Rust/stdlib, BLAKE3, Ed25519 and Hexane contracts"
-exec "$verus_bin" --crate-type lib --edition 2024 --cfg stockfoil_stdlib --triggers-mode silent "${dependency_args[@]}" \
-    "$root/verification/main.rs"
+exec "$verus_bin" --crate-type lib --edition 2024 --cfg stockfoil_stdlib --triggers-mode silent \
+    "${thread_args[@]}" "${dependency_args[@]}" "$root/verification/main.rs"
