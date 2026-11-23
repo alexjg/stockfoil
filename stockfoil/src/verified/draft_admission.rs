@@ -344,6 +344,17 @@ impl History {
             }
             self.read_state().reflexive(); self.epoch_facts(); before.epoch_facts();
             self.keep_draft_indices(&before);
+            before.attested_core_facts(); before.admission_facts();
+            assert(drained.event_slots_unchanged(&staged));
+            assert(staged.event_slots_unchanged(&before));
+            drained.event_storage_transitive(&staged, &before);
+            assert(self.event_slots_unchanged(&before));
+            assert forall|h: CommitHash| #[trigger] before.known(h) implies
+                self.known(h)
+                    && self.event_author(h) == before.event_author(h)
+                    && self.event_parents(h) == before.event_parents(h) by {
+                super::received_publish::event_survives_recording(&before, self, h);
+            }
             self.receive_progress_facts(&before);
         }
         Ok(items)

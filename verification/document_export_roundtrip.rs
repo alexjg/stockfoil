@@ -9,7 +9,7 @@ use crate::{
     roundtrip_export::{self,attested_plan},
     roundtrip_file::{self,WireItem}, wire_header_encode, wire_primitives,
 };
-pub(crate) use crate::spec::document_round_trip_ready;
+pub(crate) use crate::spec_refinement::concrete_document_round_trip_ready as document_round_trip_ready;
 use vstd::prelude::*;
 
 verus! {

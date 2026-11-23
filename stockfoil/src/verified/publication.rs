@@ -105,6 +105,7 @@ impl History {
     pub(crate) open spec fn publication_frame(&self,before:&Self) -> bool {
         self.admitted_heads == before.admitted_heads && self.signed_drafts == before.signed_drafts
             && self.signatures == before.signatures && self.inventory == before.inventory
+            && self.replay_archive == before.replay_archive
     }
     /// An edit can append one draft and its parent slots, but it does not
     /// admit anything or invalidate parked receive observations.
@@ -254,6 +255,7 @@ impl History {
             }
             if before.admission_safe() {
                 self.draft_preserves_safety(&before,idx,prepared.hash,prepared.author,prepared.parents@,payload,level as u8);
+                self.insertion_retains(&before,idx,prepared.hash,prepared.author,prepared.parents@,payload,level as u8);
                 self.epoch_facts(); before.epoch_facts();
                 self.receive_progress_facts(&before);
                 if before.replay_grounded() {

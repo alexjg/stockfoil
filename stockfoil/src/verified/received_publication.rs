@@ -94,7 +94,7 @@ impl History {
 
     #[verifier::spinoff_prover]
     #[verifier::rlimit(40)]
-    proof fn insertion_retains(&self, before: &Self, idx: NodeIdx, hash: CommitHash, author: Author,
+    pub(crate) proof fn insertion_retains(&self, before: &Self, idx: NodeIdx, hash: CommitHash, author: Author,
         parents: Seq<CommitHash>, payload: PayloadId, level: u8)
         requires self.topology.inserted(before.topology,idx,hash,author,parents,payload,level),
         ensures self.retains_metadata(before), self.known(hash), self.event_author(hash) == author,

@@ -6,11 +6,25 @@ use crate::{
     history_data::ItemId, queue::{Entry,Queue,preserves_origins,same_operation},
     received_publish::publication_receipt,
 };
-pub(crate) use crate::spec::{installed_operation, reports_operation};
+pub(crate) use crate::spec::reports_operation;
 pub(crate) use crate::spec::{parked_without_eviction, reported_eviction};
 use vstd::prelude::*;
 
 verus! {
+
+/// Concrete history installation of a verified offer: every member hash is
+/// known and admitted, and its stored (author, ordered parents) matches the
+/// verified bundle metadata.
+pub(crate) open spec fn installed_operation(h: &History, op: Admission) -> bool {
+    let v = op.driver_view().session_view().verified_view();
+    v is Some && {
+        let value = v.unwrap();
+        let hashes = value.hashes.contents();
+        &&& hashes.to_set().subset_of(h.admitted_hashes())
+        &&& (forall|i: int| #![trigger hashes[i]] 0 <= i < hashes.len() ==> h.known(hashes[i]))
+        &&& h.received_matches(hashes, value.meta.members@)
+    }
+}
 
 /// If a release succeeded, that exact byte-verified input is installed.
 /// No new success claim is made for a failed bind or rejected placement.
@@ -25,7 +39,15 @@ pub(crate) proof fn publication_installs(before: &History, after: &History, op: 
     requires op.driver_view().session_view().verified_view() is Some,
         publication_receipt(before,after,&*op.driver_view().session_view().verified_view().unwrap(),handles,receipt),
     ensures installed_operation(after,op), reports_operation(receipt,op),
-{}
+{
+    let value = &*op.driver_view().session_view().verified_view().unwrap();
+    let hashes = value.hashes.contents();
+    assert forall|i: int| #![trigger hashes[i]] 0 <= i < hashes.len() implies after.known(hashes[i]) by {
+        hashes.lemma_index_contains(i);
+        hashes.to_set_ensures();
+        assert(after.read_state().hashes.dom().contains(hashes[i]));
+    }
+}
 
 pub(crate) proof fn installed_survives(before: &History, after: &History, op: Admission)
     requires installed_operation(before,op), after.receive_progress_from(before),

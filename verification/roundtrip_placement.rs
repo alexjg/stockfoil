@@ -8,8 +8,8 @@ use crate::{
     received_placement_refinement as place, roundtrip_file::{placement_for,receiver_ready},
     received_publication::handoff_draft_headroom,
 };
-pub(crate) use crate::spec::dependency_graphs_match;
-pub(crate) use crate::spec::matching_existing;
+pub(crate) use crate::spec_refinement::concrete_dependency_graphs_match as dependency_graphs_match;
+pub(crate) use crate::spec_refinement::concrete_matching_existing as matching_existing;
 use vstd::prelude::*;
 
 verus! {

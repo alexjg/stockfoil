@@ -118,6 +118,12 @@ impl History {
         ensures self.receive_progress_from(before),
     {
         self.read_state().transitive(middle.read_state(), before.read_state());
+        assert forall|h: CommitHash| #[trigger] before.known(h) implies
+            self.known(h)
+                && self.event_author(h) == before.event_author(h)
+                && self.event_parents(h) == before.event_parents(h) by {
+            assert(middle.known(h));
+        }
     }
 
     /// Readable event metadata is independent of admission and compaction

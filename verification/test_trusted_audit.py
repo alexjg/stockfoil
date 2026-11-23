@@ -1678,6 +1678,16 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'outside audited roots'):
             audit(self.root)
 
+    def test_spec_coupled_to_internal_history_representation_is_rejected(self):
+        path = self.root / 'verification/spec.rs'
+        original = path.read_text()
+        for token in ['event_author', 'admitted_hashes', 'topology', 'admission_safe', 'NodeIdx']:
+            with self.subTest(token=token):
+                path.write_text(original + f'\n// coupled: {token}\n')
+                with self.assertRaisesRegex(ValueError, 'Spec coupled to internal History representation'):
+                    audit(self.root)
+        path.write_text(original)
+
 
 if __name__ == '__main__':
     unittest.main()

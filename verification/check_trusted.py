@@ -58,6 +58,17 @@ ESCAPE = re.compile(
     r"|verifier\s*::\s*verify\s*\(\s*false\s*\)"
 )
 
+# Keep verification/spec.rs stated over AbstractHistory rather than internal
+# History representation fields, coordinate views, or internal invariants.
+SPEC_INTERNAL = re.compile(
+    r"\b(?:event_author|event_parents|admitted_hashes|read_state|topology|"
+    r"nodes_view|ids_view|owners_view|graph_view|marked|signed_drafts|"
+    r"admission_safe|attested_core|inventory_boundaries_known|"
+    r"inventory_keys_valid|stored_depths_valid|replay_grounded|"
+    r"draft_admission_ready|received_matches|causal_from|authorized_from|"
+    r"strict_ancestor|hash_stops|NodeIdx|ChainId)\b"
+)
+
 
 def audit(root):
     wiring = json.loads((root / 'verification/public_api_wiring.json').read_text())
@@ -147,6 +158,12 @@ def audit(root):
             source = path.read_text()
             if relative not in manifest and ESCAPE.search(source):
                 raise ValueError(f'Unlisted trusted declaration in {relative}')
+            if relative == 'verification/spec.rs':
+                coupled = SPEC_INTERNAL.search(source)
+                if coupled:
+                    raise ValueError(
+                        f'Spec coupled to internal History representation in {relative}: {coupled.group(0)}'
+                    )
             # The harness must not silently import proofs from unaudited files.
             if re.search(r'\binclude\s*!', source):
                 raise ValueError(f'Unaudited include in {relative}')

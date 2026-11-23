@@ -62,7 +62,8 @@ impl Ledger<ReceiveOptions, Queue<ItemId>> {
 
     pub(crate) proof fn new_queue_facts(&self, format: FormatId, author: Author)
         requires self.is_new_for(format, author),
-        ensures self.queue.valid(), self.queue.len_view() == 0,
+        ensures self.history.empty(), self.options.format == format,
+            self.queue.valid(), self.queue.len_view() == 0,
             self.history.draft_admission_ready(), self.history.drafts_indexed(), self.author == author,
     {}
 

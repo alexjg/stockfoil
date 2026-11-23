@@ -98,7 +98,7 @@ pub(crate) open spec fn publication_receipt(before: &History, after: &History, v
 }
 
 #[verifier::spinoff_prover]
-proof fn event_survives_recording(delivered: &History, after: &History, h: CommitHash)
+pub(crate) proof fn event_survives_recording(delivered: &History, after: &History, h: CommitHash)
     requires delivered.topology.valid(), delivered.known(h), after.event_slots_unchanged(delivered),
     ensures after.event_author(h) == delivered.event_author(h),
         after.event_parents(h) == delivered.event_parents(h), after.stored_payload(h) == delivered.stored_payload(h),
@@ -217,6 +217,13 @@ pub(crate) fn publish_verified(history: &mut History, verified: &Verified, paylo
         finish_receipt_trace(&recorded, &drained, history, drafts_admitted@, delivered.admitted_hashes());
         history.epoch_facts();
         history.keep_draft_indices(&before);
+        assert forall|h: CommitHash| #[trigger] before.known(h) implies
+            history.known(h)
+                && history.event_author(h) == before.event_author(h)
+                && history.event_parents(h) == before.event_parents(h) by {
+            assert(delivered.known(h));
+            event_survives_recording(&delivered, history, h);
+        }
         history.receive_progress_facts(&before);
     }
     Ok(Receipt { id: copy_item_id(&verified.meta.id), members, drafts_admitted })

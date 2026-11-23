@@ -1,16 +1,17 @@
 # Reading and Auditing Stockfoil's Formal Verification
 
-This guide explains how Stockfoil's Verus proofs fit together, how to read
-[`spec.rs`](spec.rs) alongside your application's requirements, how the verified
-core connects to the public Rust API, and how to audit the Trusted Computing
-Base (TCB) and test that the verification tooling is actually doing its job.
+This guide explains how Stockfoil's Verus proofs fit together, how
+[`spec.rs`](spec.rs) is decoupled from internal implementation details via
+`AbstractHistory`, how each chapter maps to application-level guarantees and the
+public Rust API, and how to audit the Trusted Computing Base (TCB) and test that
+the prover and audit tooling are actually working.
 
 ---
 
 ## 1. How Verification Works in Stockfoil (Shared Production Code)
 
-A common pitfall in formal verification projects is proving a separate "model"
-while shipping handwritten production code that could drift from the model.
+A common pitfall in formal verification is proving a standalone model while
+shipping separate handwritten production code that can drift from the model.
 Stockfoil avoids that split: **Cargo and Verus compile the exact same Rust
 function bodies in [`stockfoil/src/verified/`](../stockfoil/src/verified/).**
 
@@ -25,7 +26,7 @@ function bodies in [`stockfoil/src/verified/`](../stockfoil/src/verified/).**
   verus_builtin_macros erases           verification/main.rs mounts
   requires/ensures/proof/Ghost          stockfoil/src/verified/*.rs +
   -> zero-overhead Rust crate           verification/*.rs (incl. spec.rs)
-  -> zero Verus runtime deps            -> Z3 checks 2,757 proof obligations
+  -> zero Verus runtime deps            -> Z3 checks 2,800+ proof obligations
 ```
 
 - **Production builds (`cargo`)** compile `stockfoil/src/verified/` directly.
@@ -34,96 +35,117 @@ function bodies in [`stockfoil/src/verified/`](../stockfoil/src/verified/).**
   expansion time, leaving ordinary Rust code.
 - **Verification runs (`verification/verify.sh`)** invoke the pinned Verus
   compiler on [`main.rs`](main.rs), which mounts those same
-  `stockfoil/src/verified/*.rs` files together with pure proof/refinement
-  modules in `verification/`—culminating in [`spec.rs`](spec.rs).
-
-Why have [`spec.rs`](spec.rs) at all if the implementation modules already have
-`requires` and `ensures`? Because internal modules state invariants in terms of
-internal data structures (dense `NodeIdx` arrays, chain-prefix AVL `Clock`s,
-64-author bitmasks, certificate inventory keys). [`spec.rs`](spec.rs) distills
-the **external, observable behavior** into one literate file: each `fn` in
-`spec.rs` has a 1–5 line body that calls the real verified entry point, and
-[`spec_refinement.rs`](spec_refinement.rs) proves (with zero trusted axioms)
-that the internal contracts imply the clean top-level postconditions in
-`spec.rs`.
+  `stockfoil/src/verified/*.rs` files together with refinement modules in
+  `verification/`—culminating in [`spec.rs`](spec.rs).
 
 ---
 
-## 2. How to Read `spec.rs` Without Chasing Internal Files
+## 2. How `spec.rs` Stays Decoupled from Implementation Shifts (`AbstractHistory`)
 
-When reading [`spec.rs`](spec.rs), every predicate you encounter plays one of
-**three distinct roles**. Distinguishing them resolves the feeling that "part of
-the spec might be hidden in another file":
+Internal modules in `stockfoil/src/verified/` prove invariants over dense
+`NodeIdx` arrays, single-author chain tables, persistent AVL `Clock`s, and
+64-author bitmasks. If [`spec.rs`](spec.rs) called those internal representation
+helpers directly, you would have to read other files to understand the spec—and
+worry whether an internal refactor silently changed what a spec helper meant.
 
-### Role A: Observable domain specifications (`open spec fn` in `spec.rs`)
+Instead, [`spec.rs`](spec.rs) uses **state-machine / view refinement**:
 
-These are written openly right inside `spec.rs`. **These definitions *are* what
-Stockfoil means by authenticity, causal closure, placement, sync, and
-authorization—read them line by line:**
+### A. A standalone mathematical state model inside `spec.rs`
 
-- **Graph equality & causal closure** (Chapter 1): `contains_records`,
-  `includes_admitted`, `parent_closed`.
-- **Cryptographic commit hash & signature rules** (Chapter 2):
-  `v1_commit_hash` (`BLAKE3(bijou64(parents.len()) || parents || author || BLAKE3(payload))`)
-  and `ed25519_signature_accepted`.
-- **Bundle authentication & transitive signatures** (Chapter 3):
-  `resolve_member_parents`, `in_bundle_parent`, `in_bundle_reaches` (with its
-  checked one-step unfolding `in_bundle_reaches_step`),
-  `signatures_cover_members`, and `bytes_authenticate`.
-- **Canonical fragment boundaries** (Chapter 3): `commit_depth` (leading zero
-  bytes of `CommitHash`), `at_or_below_boundary`, and `fragment_fits_history`.
-- **Parking queue & receipts** (Chapter 4): `installed_operation`,
-  `reports_operation`, `parked_without_eviction`, `reported_eviction`, and
-  `ledger_outcome`.
-- **Cursor deltas, dependency-ordered replay & codec compatibility** (Chapter 5):
-  `export_filters_cursor`, `replayable_in_plan_order`, `kept_installed`,
-  `codec_pair`, `dependency_graphs_match`, and `matching_existing`.
-- **Write-frontier authorization** (Chapter 6): `ancestor_or_self`,
-  `causal_past_of`, `write_permission_allows`, and `authorized_past_of`.
+At the top of Chapter 1 in [`spec.rs`](spec.rs), a replica's commit graph is
+defined using only public value types (`CommitHash`, `Author`):
 
-### Role B: Grounding abstract accessors in public runtime getters
+```rust
+pub struct CommitRecord {
+    pub author: Author,
+    pub parents: Seq<CommitHash>, // ordered, preserving duplicates
+}
 
-Throughout `spec.rs`, commit state on a `History` is read via `known(h)`,
-`admitted_hashes()`, `event_author(h)`, `event_parents(h)`, and
-`strict_ancestor(a, d)`. You do **not** need to inspect internal storage files
-to know what those mean: in Chapter 1 of `spec.rs`, `observe_commit` and
-`observe_strict_ancestor` call the real public methods
-`History::is_admitted(&h)`, `Ledger::author_of(&h)`, `Ledger::parents(&h)`, and
-`History::is_ancestor(&a, &d)` with **zero preconditions** (`requires` is
-empty!) and prove their return values equal those exact spec accessors.
+pub struct AbstractHistory {
+    pub commits: Map<CommitHash, CommitRecord>, // all delivered commits (admitted + drafts)
+    pub admitted: Set<CommitHash>,              // cryptographically admitted subset
+}
+```
 
-### Role C: Inductive carry-forward invariants vs. external caller premises
+Every domain property in `spec.rs`—`contains_records`, `includes_admitted`,
+`parent_closed`, `history_extends`, `valid_causal_path`, `reaches_in`,
+`canonical_fragment_boundary`, `fragment_fits_history`, `operation_installed`,
+`causal_past_of`, `write_permission_allows`, `authorized_past_of`,
+`causally_equivalent`—is an **`open spec fn` over `AbstractHistory` right inside
+`spec.rs`**. You never have to open another file to see what authorship,
+parent closure, causal paths, fragment boundaries, or write frontiers mean.
+
+### B. One closed abstraction boundary (`history_model`), pinned on both ends
+
+[`spec_refinement.rs`](spec_refinement.rs) defines a **closed** abstraction
+function `model(&History) -> AbstractHistory` (exposed in `spec.rs` as
+`history_model(history)`). Because `model` is `closed` outside
+`spec_refinement.rs`, even Z3 cannot peek at `History`'s private fields when
+checking `spec.rs`.
+
+Why don't you have to worry if `History`'s internal layout changes later (or
+even if someone accidentally broke `model` during a refactor)? Because
+`spec.rs` pins `history_model` to concrete Rust inputs and outputs on **both
+ends of a commit's lifecycle**:
+
+1. **Empty base case (`empty_history`, `new_ledger`, `new_document`):** With
+   **zero preconditions**, constructors produce `empty_abstract_history()`
+   (`commits == Map::empty()`, `admitted == Set::empty()`).
+2. **Write / ingress end (`publish_local_commit`, `commit_in_document`,
+   `offer_to_ledger`):**
+   - Publishing a local draft inserts the exact
+     `CommitRecord { author, parents }` into `commits` if the hash is new, or
+     leaves `AbstractHistory` unchanged if the hash already existed
+     (`draft_record_inserted`).
+   - Admitting a byte-authenticated network offer (`verify_item` ->
+     `offer_to_ledger`) adds every member `hashes[i]` to `admitted` **and**
+     proves `commits[hashes[i]] == CommitRecord { author: members[i].author,
+     parents: resolve_member_parents(...) }` (`operation_installed`), while
+     preserving all previously delivered `CommitRecord`s (`history_extends`).
+3. **Read / egress end (`observe_commit`, `observe_strict_ancestor`,
+   `query_ancestry`):**
+   - `History::is_admitted(&h)` returns `m.admitted.contains(*h)`.
+   - `Ledger::author_of(&h)` returns `m.commits[h].author` (`None` iff absent).
+   - `Ledger::parents(&h)` returns `m.commits[h].parents` (`None` iff absent).
+   - `History::is_ancestor(&a, &d)` returns `*a != *d && reaches_in(m, *a, *d)`.
+   - `Ledger::ancestry` / `Ancestry::participates` returns `causal_past_of` and
+     `authorized_past_of` on `m`.
+
+Because both ingress and egress are pinned in `spec.rs` against plain public
+values (`Author`, `Vec<CommitHash>`, `bool`), **no internal representation shift
+can silently change observable behavior**: if `model` lied about authors, either
+the write-side proof (`operation_installed` / `draft_record_inserted`) or the
+read-side proof (`observe_commit`) would immediately fail.
+
+Moreover, [`check_trusted.py`](check_trusted.py) (`SPEC_INTERNAL`) mechanically
+rejects `verification/spec.rs` if anyone reintroduces internal `History`
+representation identifiers (`event_author`, `admitted_hashes`, `topology`,
+`read_state`, `admission_safe`, `NodeIdx`, etc.).
+
+### C. Inductive carry-forward invariants vs. external caller premises
 
 Why do theorems like `admitted_history_is_parent_closed` or `capture_export`
-write `requires valid_history(history)` (where `valid_history` bundles internal
-predicates `attested_core`, `inventory_boundaries_known`, and
-`replay_grounded`)? Could `valid_history` secretly smuggle an unproved
+write `requires valid_history(history)`? Could `valid_history` hide an unproved
 assumption?
 
 **No—because `valid_history` forms a closed inductive loop inside `spec.rs`:**
 
 1. **Base case (`requires` nothing):** `empty_history()`, `new_ledger(...)`, and
-   `new_document(...)` construct real empty instances with **zero
-   preconditions** and prove `ensures valid_history(...)` and
-   `draft_signing_ready(...)`. Because executable code constructs a witness
-   from nothing, `valid_history` cannot be `false` (vacuous).
-2. **Inductive step (`old` -> `final`):** Verified mutations (`sign_local`,
+   `new_document(...)` construct concrete instances with **empty `requires`**
+   and prove `ensures valid_history(...)` and `draft_signing_ready(...)`—proving
+   the invariant is satisfiable (never `false`).
+2. **Inductive step (`old` -> `final`):** Verified mutations
+   (`publish_local_commit`, `commit_in_document`, `sign_local`,
    `offer_to_ledger`, `receive_into_document`, `sign_document_drafts`,
-   `receive_complete_export`) take a state satisfying the invariant and prove
-   `ensures valid_history(final(...))` and `draft_signing_ready(final(...))`.
-3. **Observation step (`valid_history` -> open `ensures`):** Theorems like
-   `admitted_history_is_parent_closed`, `retained_replay_order`,
-   `capture_export`, `signed_view`, and `query_ancestry` take `valid_history`
-   and prove **open postconditions defined in `spec.rs`**.
-
-Even if you treat `valid_history` as an opaque black-box token `Inv(h)`,
-Hoare logic guarantees that starting from `History::new()` / `Ledger::new()` /
-`Document::new()` and applying verified operations can only reach states where
-all of those open postconditions hold.
+   `receive_complete_export`) preserve `valid_history` (and
+   `draft_signing_ready`).
+3. **Observation step (`valid_history` -> open `AbstractHistory` `ensures`):**
+   Theorems (`admitted_history_is_parent_closed`, `retained_replay_order`,
+   `capture_export`, `signed_view`, `query_ancestry`) derive open properties on
+   `AbstractHistory` from `valid_history`.
 
 By contrast, **external caller/host premises**—conditions about inputs outside
-`History`—*do* matter at your application boundary. Section 4 below lists all of
-them explicitly.
+`History`—*do* matter at your application boundary; Section 4 lists all of them.
 
 ---
 
@@ -142,10 +164,11 @@ definitions and theorems in [`spec.rs`](spec.rs).
   relays?"*
 - **Where to look in `spec.rs`:**
   - **Chapter 2 (`v1_commit_hash`, `ed25519_signature_accepted`,
-    `build_local_commit`, `check_commit_signature`):** Defines the exact wire v1
-    BLAKE3 hash over bijou64 parent count, ordered 32-byte parent hashes (with
-    duplicates preserved), 32-byte author public key, and BLAKE3 payload digest,
-    plus strict Ed25519 verification over the raw 32-byte commit hash.
+    `build_local_commit`, `publish_local_commit`, `commit_in_document`,
+    `check_commit_signature`):** Defines the exact wire v1 BLAKE3 hash over
+    bijou64 parent count, ordered 32-byte parent hashes (with duplicates
+    preserved), 32-byte author public key, and BLAKE3 payload digest, plus
+    strict Ed25519 verification over the raw 32-byte commit hash.
   - **Chapter 3 (`verify_item`, `bytes_authenticate`,
     `signatures_cover_members`, `in_bundle_reaches_step`):** Proves that
     decoding an untrusted wire item with *any* `MemoryDecoder` (`Codec`)
@@ -155,10 +178,11 @@ definitions and theorems in [`spec.rs`](spec.rs).
     signature by `members[i].author` along internal bundle parent links. Alice's
     signature near the tip of a fragment authenticates Alice's ancestors in that
     fragment, and can **never** authenticate a commit claiming Bob as author.
-  - **Chapter 3 (`check_placement` -> `received_matches`, `matching_existing`):**
-    If a received member hash is already known locally, its author and ordered
-    parent list must match existing history; metadata equivocation on a known
-    hash is rejected.
+  - **Chapter 3 & 4 (`existing_members_match`, `operation_installed`,
+    `history_extends`):** Known commit records in `AbstractHistory.commits` are
+    immutable; re-receiving a known hash with a different author or different
+    ordered parents is rejected, and newly admitted offers install their exact
+    verified `CommitRecord`s.
   - **Chapter 3 (`start_receive`):** Wire items with a mismatched `FormatId` are
     rejected with `Error::WrongFormat`.
 - **What is not proved:** Cryptographic collision resistance of BLAKE3 and
@@ -173,20 +197,21 @@ definitions and theorems in [`spec.rs`](spec.rs).
   corrupts Sedimentree stratum structure?"*
 - **Where to look in `spec.rs`:**
   - **Chapter 1 (`parent_closed`, `empty_history`,
-    `admitted_history_is_parent_closed`):** Every parent of every admitted
-    commit is itself in `admitted_hashes()`. Local unsigned drafts may exist
-    above admitted history (for `Follow::Working`), but an admitted commit can
-    never depend on an unadmitted draft.
-  - **Chapter 2 (`sign_local`):** Signing local drafts only admits commits/fragments
-    whose prerequisites and coverage are complete, drains newly certifiable
-    signed drafts to a fixpoint, preserves `parent_closed`, and leaves `History`
-    completely unchanged on any error (including `u64::MAX` epoch exhaustion).
+    `admitted_history_is_parent_closed`):** Every parent slot of every commit in
+    `m.admitted` is itself in `m.admitted` (and `m.admitted ⊆ m.commits.dom()`).
+  - **Chapter 2 (`sign_local`):** Signing local drafts leaves `m.commits`
+    unchanged, only admits commits/fragments whose prerequisites and coverage
+    are complete, drains newly certifiable signed drafts to a fixpoint,
+    preserves `parent_closed`, and leaves `History` untouched on any error
+    (including `u64::MAX` epoch exhaustion).
   - **Chapter 3 (`check_placement`, `fragment_fits_history`, `commit_depth`,
-    `at_or_below_boundary`):** A received fragment is `Ready` **if and only if**
-    all external parents and declared boundary hashes are already admitted *and*
-    the declared `boundary` equals `hash_stops`—the exact first causal ancestors
-    whose leading-zero byte count (`commit_depth`) is at least the fragment
-    head's depth.
+    `at_or_below_boundary`, `unblocked_path_to_stop`,
+    `canonical_fragment_boundary`):** A received fragment is `Ready` **if and
+    only if** all external parents and declared boundary hashes are in
+    `m.admitted` *and* `boundary == canonical_fragment_boundary(m, external,
+    commit_depth(head))`—the exact first causal ancestors along paths from
+    `external` whose leading-zero byte count (`commit_depth`) is `>=` the
+    fragment head's depth.
 
 ### Guarantee 3: Out-of-order network arrival parks safely and bounds memory
 
@@ -194,25 +219,25 @@ definitions and theorems in [`spec.rs`](spec.rs).
   arbitrary network order. What happens when items arrive before their
   parents/boundaries, or when a peer floods me with unresolvable items?"*
 - **Where to look in `spec.rs`:**
-  - **Chapter 4 (`offer_to_ledger`, `ledger_outcome`, `parked_without_eviction`,
-    `reported_eviction`, `reports_operation`):**
+  - **Chapter 4 (`offer_to_ledger`, `ledger_outcome`, `operation_installed`,
+    `parked_without_eviction`, `reported_eviction`, `reports_operation`):**
     - Byte/signature verification (`verify_item`) runs *before* touching
       `History` or the parking queue, so garbage bytes cannot consume queue
       slots.
     - When dependencies are missing (`Received::Waiting(dep)`), `History` is
-      untouched, `dep` is proved unadmitted, all existing parked items stay at
+      untouched, `!m.admitted.contains(dep)`, all existing parked items stay at
       their ages, and no `Bind` IDs are consumed yet.
     - When the bounded queue is full (`Received::Evicted { waiting, evicted }`),
       `History` is untouched and the exact oldest parked entry (or the incoming
       item when `max_parked == 0`) is evicted and reported.
-    - When dependencies arrive (`Received::Admitted { items, .. }`), the item is
-      installed into `admitted_hashes()`, `items[0]` reports the exact `ItemId`
-      and ordered member hashes, and newly unblocked parked items are drained so
-      no remaining parked entry waits on an already-admitted commit.
+    - When dependencies arrive (`Received::Admitted { items, .. }`),
+      `operation_installed(after_m, input)` installs the exact `CommitRecord`s
+      and `admitted` memberships, `items[0]` reports the exact `ItemId` and
+      ordered member hashes, and newly unblocked parked items are drained so no
+      remaining parked entry waits on an already-admitted commit.
   - **Chapter 4 (`new_document`, `receive_into_document`,
     `sign_document_drafts`):** Proves in-memory `Document<C>` additionally
-    maintains reference-counted staging isolation across duplicate/shared
-    `ItemId`s.
+    maintains reference-counted staging isolation across shared `ItemId`s.
 
 ### Guarantee 4: Compaction never strands peers, and incremental sync converges
 
@@ -221,29 +246,30 @@ definitions and theorems in [`spec.rs`](spec.rs).
   via `export(&cursor)`? Will two peers converge to the exact same commit
   graph?"*
 - **Where to look in `spec.rs`:**
-  - **Chapter 5 (`retained_replay_order`):** Compaction archives superseded
-    certificates instead of discarding their cryptographic evidence. The compact
-    inventory plus archived bootstrap certificates always cover *exactly*
-    `admitted_hashes()` in a valid dependency-first order from empty history.
+  - **Chapter 5 (`retained_replay_order`, `certificate_prerequisites`):**
+    Compaction archives superseded certificates instead of discarding their
+    cryptographic evidence. Compact + archived certificates cover *exactly*
+    `m.admitted` in a dependency-first sequence where every `CommitHash`
+    prerequisite (external parent or fragment boundary) appears in an earlier
+    certificate.
   - **Chapter 5 (`capture_export`, `export_filters_cursor`,
     `replayable_in_plan_order`, `acknowledge_export_slot`,
     `persist_and_restore_cursor`):** `export(&cursor)` infallibly omits
     already-acknowledged items and orders the remaining items so every external
-    parent and fragment boundary is either already at the destination (via
-    `kept_installed`) or appears earlier in the plan. `ExportCursor::to_bytes` /
-    `from_bytes` losslessly preserves acknowledged IDs.
+    parent and fragment boundary is either already in `initial.admitted` (via
+    `kept_installed`) or appears earlier in the plan.
   - **Chapter 5 (`assemble_document_export`, `codec_pair`,
-    `concatenated_codecs_compatible`, `receive_complete_export`,
-    `export_then_receive`):** Encoding an `ExportPlan` slot via
-    `Document::export_item` and receiving those bytes with a compatible lossless
-    `Codec` (`Concatenated` satisfies `codec_pair` unconditionally) installs the
-    exact exported commits with identical authors and ordered parents
-    (`contains_records`).
+    `concatenated_codecs_compatible`, `dependency_pasts_agree`,
+    `matching_existing_records`, `receive_complete_export`,
+    `export_then_receive`):** Encoding a plan slot via `Document::export_item`
+    and receiving those bytes under any compatible lossless `Codec`
+    (`Concatenated` satisfies `codec_pair` unconditionally) installs the exact
+    exported `CommitRecord`s (`contains_records`).
   - **Chapter 5 (`deliver_export_delta`, `installed_delta_covers_snapshot`,
     `fixed_union_agrees`):** Delivering the delta across `Ledger`'s queue/drain
-    gives `includes_admitted(source, receiver)`, and symmetric snapshot exchange
-    between two peers yields identical admitted hash sets, authors, and ordered
-    parents (`fixed_union_agrees`).
+    establishes `includes_admitted`, and symmetric snapshot exchange between two
+    `AbstractHistory` states converges to identical `admitted` sets and
+    identical `CommitRecord`s (`fixed_union_agrees`).
 - **What is not proved:** Network transport liveness (that Subduction actually
   delivers all packets) and durable disk writes before calling
   `plan.acknowledge(i)`.
@@ -256,50 +282,39 @@ definitions and theorems in [`spec.rs`](spec.rs).
   same set of participating commits? Are crash-recovery `Checkpoint`s lossless?"*
 - **Where to look in `spec.rs`:**
   - **Chapter 6 (`signed_view`):** `Follow::Signed` selects *exactly*
-    `admitted_hashes()`, never leaking unsigned local drafts.
+    `m.admitted`, never leaking unsigned local drafts.
   - **Chapter 6 (`causal_past_of`, `write_permission_allows`,
-    `authorized_past_of`, `query_ancestry`):** Spells out the exact
-    write-frontier rule (`Denied`, `Unbounded`, and `Bounded(frontier)` =
-    ancestor-or-self of at least one `frontier` head *within* the selected
-    causal history) and proves `Ledger::ancestry`, `Ancestry::contains`, and
-    `Ancestry::participates` compute those exact sets.
-  - **Chapter 6 (`selected_view_agrees`):** Any two replicas with equivalent
-    delivered graphs (same hashes, authors, and parent edges) compute the
-    **exact same `authorized_past_of` set** for any `heads` and
-    `WritePermissions`—independent of arrival order, compaction history, or
-    internal chain-clock layout.
-  - **Chapter 6 (`persist_and_restore_checkpoint`, `update_materialization`):**
-    `Checkpoint::to_bytes` / `from_bytes` round-trips `Follow`, completed view
-    cursors, payload rejections, and mid-batch `InProgress` state without loss;
-    `Materialization::update` drives your `Materializer` until
-    `Materialization::is_current` holds.
-  - **Chapter 6 (`describe_export`):** `stockfoil::sedimentree::describe` passes
-    the exact head, external parents, fragment boundary, and nonzero-depth
-    checkpoints to `sedimentree_core`.
+    `authorized_past_of`, `query_ancestry`):** Defines the write-frontier rule
+    directly over `AbstractHistory` (`Denied`, `Unbounded`, and
+    `Bounded(frontier)` = reaching at least one `frontier` head *inside*
+    `causal_past_of(m, heads)`) and proves `Ledger::ancestry`,
+    `Ancestry::contains`, and `Ancestry::participates` return those exact sets.
+  - **Chapter 6 (`causally_equivalent`, `selected_view_agrees`):** Pure
+    `AbstractHistory` theorem proving any two commit graphs with the same
+    commits, authors, and parent sets compute the **exact same
+    `authorized_past_of` set** for every `heads` and `WritePermissions`.
+  - **Chapter 6 (`persist_and_restore_checkpoint`, `update_materialization`,
+    `describe_export`):** `Checkpoint::to_bytes` / `from_bytes` round-trips
+    `Follow`, view cursors, payload rejections, and `InProgress` state without
+    loss; `Materialization::update` drives your `Materializer` until
+    `Materialization::is_current` holds; `stockfoil::sedimentree::describe`
+    projects exact head, parents, boundary, and nonzero-depth checkpoints.
 - **What is not proved:** Your `Materializer`'s own CRDT state-folding logic.
-  Stockfoil proves deterministic graph selection, authorization filtering, and
-  canonical ancestor-first event delivery; your `Materializer` owns how payload
-  bytes mutate your in-memory/on-disk data structure.
 
 ---
 
 ## 4. How `spec.rs` Relates to the Main Public Rust API
 
-Stockfoil's public API is organized in four layers (`Replica` -> `Document` ->
-`Ledger` -> `History`) plus `Materialization` and `sedimentree`. Here is how
-every public entry point maps to `stockfoil/src/verified/`, `spec.rs`, and the
-thin native wrappers in `stockfoil/src/`:
-
 | Public API type & methods | Verified implementation (`stockfoil/src/verified/`) | Top-level contract in `spec.rs` | Unverified native wrapper (`public_api_wiring.json`) |
 | --- | --- | --- | --- |
 | `History::new`, `is_admitted`, `is_ancestor`, `epoch` | `history.rs`, `admission_state.rs`, `publication.rs` | `empty_history`, `observe_commit`, `observe_strict_ancestor` | Simple iterators (`lookup`, `parents`, `heads`, `drafts`, `traverse`) in `history/mod.rs` |
-| `History::begin_commit`, `CommitBuilder`, `publish_commit`, `sign` | `commit_builder.rs`, `publication.rs`, `draft_admission.rs` | `build_local_commit`, `check_commit_signature`, `sign_local` | None (`pub fn` directly in `verified/`) |
+| `History::begin_commit`, `CommitBuilder`, `publish_commit`, `sign` | `commit_builder.rs`, `publication.rs`, `draft_admission.rs` | `build_local_commit`, `publish_local_commit`, `check_commit_signature`, `sign_local` | None (`pub fn` directly in `verified/`) |
 | `History::ancestry`, `commits_since`, `Ancestry`, `Commits` | `history.rs`, `captured.rs`, `local_queries.rs`, `commits.rs`, `canonical_order.rs` | `query_ancestry`, `selected_view_agrees` | 3-line re-exports (`history/ancestry.rs`, `history/traversal.rs`) |
 | `History::export`, `export_item`, `ExportPlan`, `ExportCursor` | `replay_delta.rs`, `export_plan.rs`, `export_item.rs`, `export_cursor.rs` | `retained_replay_order`, `capture_export`, `acknowledge_export_slot`, `persist_and_restore_cursor` | `from_items` / `items` iterators (`history/export.rs`) |
 | `History::check_payload` (`PayloadCheck`), `History::decode_item` (`DecodeItem`) | **Not Verus-verified** (native code in `history/local.rs` and `decode.rs`) | Out of Verus scope (see note below) | Tested by Cargo unit & fuzz suites |
 | `Ledger::new`, `author_of`, `parents`, `view`, `ancestry`, `set_permissions` | `ledger.rs`, `document_ingress.rs`, `local_queries.rs` | `new_ledger`, `observe_commit`, `signed_view`, `query_ancestry` | Builder helpers (`with_limits`, `with_max_parked`, `heads`) in `ledger.rs` |
 | `Ledger::begin_receive`, `begin_receive_with`, `Admission`, `Ledger::admit` | `ledger_ingress.rs`, `admission_value.rs`, `verifier_stream.rs`, `ledger_admit.rs` | `start_receive`, `verify_item`, `check_placement`, `offer_to_ledger` | 1-line `Ledger::admit` -> `admit_checked` forwarder in `ledger.rs` |
-| `Ledger::commit`, `sign_drafts`, `attach_signature`, `export`, `export_item` | `publication.rs`, `ledger_sign.rs`, `replay_delta.rs`, `ledger_export.rs` | `sign_local`, `capture_export`, `deliver_export_delta` | 5-line `Unstaged` wrapper & `public_export_error` projection in `ledger.rs` |
+| `Ledger::commit`, `sign_drafts`, `attach_signature`, `export`, `export_item` | `publication.rs`, `ledger_sign.rs`, `replay_delta.rs`, `ledger_export.rs` | `publish_local_commit`, `sign_local`, `capture_export`, `deliver_export_delta` | 5-line `Unstaged` wrapper & `public_export_error` projection in `ledger.rs` |
 | `Codec`, `Concatenated` | `codec.rs` | `codec_pair`, `concatenated_codecs_compatible` | 1-line re-export (`codec.rs`) |
 | `Document::new`, `commit`, `sign_drafts`, `attach_signature`, `receive`, `export`, `export_item`, `Export` | `document.rs`, `document_ingress.rs`, `document_commit.rs`, `document_publication.rs`, `document_receive.rs`, `document_export.rs` | `new_document`, `commit_in_document`, `sign_document_drafts`, `receive_into_document`, `assemble_document_export`, `export_then_receive` | Thin method forwarders & `Error::Codec(e.to_string())` formatting in `document.rs` |
 | `Materialization`, `Batch`, `Event`, `Checkpoint` | `materialization_*.rs`, `batch_protocol.rs`, `checkpoint.rs`, `checkpoint_codec.rs` | `persist_and_restore_checkpoint`, `update_materialization` | `Applied::reject` String conversion in `materialize.rs` |
@@ -308,37 +323,31 @@ thin native wrappers in `stockfoil/src/`:
 
 ### Application & host preconditions to check when integrating Stockfoil
 
-Because Verus proves implications (`requires ==> ensures`), check these four
-host-side obligations in your integration:
-
-1. **Custom `Codec` losslessness and version compatibility (`codec_pair`):** If
-   you use `Concatenated`, `concatenated_codecs_compatible` proves compatibility
-   for free. If you write a custom `Codec`, `decode(meta, encode(meta, payloads))`
-   must return the exact byte-for-byte canonical payloads (otherwise receivers
-   will reject your items during `verify_item` hash checking, stalling sync—not
-   accepting corrupt data!).
+1. **Custom `Codec` losslessness and version compatibility (`codec_pair`):**
+   `Concatenated` is proved compatible via `concatenated_codecs_compatible`. A
+   custom `Codec` must losslessly round-trip each member's canonical payload
+   bytes (otherwise receivers reject items during `verify_item` hash checking,
+   stalling sync rather than admitting corrupt data).
 2. **Persist before acknowledging (`kept_installed`, `Checkpoint`):** Only call
    `ExportPlan::acknowledge(i)` after the destination has durably stored the
-   item, and persist your application state + `Checkpoint::to_bytes()` in one
-   atomic transaction after completing a `Materialization` batch.
-3. **Out-of-core storage reads (`PayloadCheck` / `DecodeItem`):** `Ledger`
-   tracks `u64` `PayloadId`s without holding bytes in RAM. If your disk/object
-   store is untrusted, verify unpacked payloads on read with
-   `History::check_payload` (note: `PayloadCheck` and `DecodeItem` are small
-   native modules covered by unit/fuzz tests, not Verus proofs).
-4. **Finite integer headroom:** Proofs explicitly bound graph node/edge counts
-   below `u32::MAX` (`~4.29 billion` commits/parent edges per document) and
-   publication epochs below `u64::MAX`. Hitting `u64::MAX` epochs returns
-   `Err(Error::Exhausted("history epoch"))` cleanly without mutating state.
+   item, and persist application state + `Checkpoint::to_bytes()` atomically
+   after completing a `Materialization` batch.
+3. **Out-of-core storage reads (`PayloadCheck` / `DecodeItem`):** Verify
+   untrusted disk reads with `History::check_payload` (note: `PayloadCheck` and
+   `DecodeItem` are small native modules covered by unit/fuzz tests, not Verus
+   proofs).
+4. **Finite integer headroom:** Graph node/edge counts are bounded below
+   `u32::MAX` (`~4.29 billion` per document) and epochs below `u64::MAX`
+   (exhaustion returns `Err(Error::Exhausted("history epoch"))` cleanly without
+   mutating state).
 
 ---
 
 ## 5. How to Trust (and Test) the Verus Output
 
-You do **not** have to take `"2757 verified, 0 errors"` on faith. Here is the
-complete Trusted Computing Base (TCB) you need to evaluate, followed by quick
-experiments to verify that the prover and audit gates actually fail when
-something goes wrong.
+Here is the complete Trusted Computing Base (TCB) to evaluate, followed by
+hands-on checks to confirm that the prover and audit gates catch false claims
+and bugs.
 
 ### A. What is in the Trusted Computing Base (TCB)?
 
@@ -350,9 +359,8 @@ something goes wrong.
    by [`check_trusted.py`](check_trusted.py)):
    - **BLAKE3 — 5 contracts** ([`blake3_boundary.rs`](../stockfoil/src/verified/blake3_boundary.rs),
      [`trusted_blake3.json`](trusted_blake3.json)): Models `blake3::Hasher`
-     (`new`, `update`, `finish`, `clone`) as computing an uninterpreted
-     deterministic function `digest(bytes: Seq<u8>) -> [u8; 32]`. Each wrapper
-     is 1 line and unit-tested against `blake3::hash`.
+     (`new`, `update`, `finish`, `clone`) as computing deterministic
+     `digest(bytes: Seq<u8>) -> [u8; 32]`. Unit-tested against `blake3::hash`.
    - **Ed25519 — 3 contracts** ([`ed25519_boundary.rs`](../stockfoil/src/verified/ed25519_boundary.rs),
      [`trusted_ed25519.json`](trusted_ed25519.json)): Models
      `ed25519_dalek::VerifyingKey::from_bytes` and `verify_strict` as
@@ -368,24 +376,24 @@ something goes wrong.
      `CommitHash`/`Author`/`NodeIdx`/`ItemId`, `Vec` -> `Arc<[T]>` conversion,
      and `OnceLock`/`AtomicU64` for unique `History` IDs.
 3. **Lockfile parity (`Cargo.lock` == `verification/deps/Cargo.lock`):**
-   [`check_trusted.py`](check_trusted.py) parses both lockfiles and verifies
-   that `blake3`, `ed25519-dalek`, and `hexane` resolve to the **exact same
-   version and registry SHA-256 checksum** in Verus runs and native Cargo
-   builds.
-4. **Zero proof escapes anywhere else:**
+   [`check_trusted.py`](check_trusted.py) verifies that `blake3`,
+   `ed25519-dalek`, and `hexane` resolve to the **exact same version and
+   registry SHA-256 checksum** in Verus runs and native Cargo builds.
+4. **Zero proof escapes & enforced `AbstractHistory` spec isolation:**
    [`check_trusted.py`](check_trusted.py) scans every `.rs` file under
-   `stockfoil/src/verified/` and `verification/` and fails closed if *any* file
-   outside those 4 manifests contains `assume`, `admit`, `assume_specification`,
-   `external_body`, `external_fn_specification`, `external_type_specification`,
+   `stockfoil/src/verified/` and `verification/`, failing closed on any unlisted
+   `assume`, `admit`, `assume_specification`, `external_body`,
+   `external_fn_specification`, `external_type_specification`,
    `external_trait_specification`, `axiom`, `verifier::external`,
    `verifier::trusted`, `verifier::verify(false)`, `include!`, symlinks, or
-   out-of-tree `#[path = "..."]` attributes. (Because it scans raw source text
-   without stripping comments, even writing those tokens in a comment outside
-   the 4 boundary files trips the alarm!)
+   out-of-tree `#[path = "..."]`—and additionally rejects `verification/spec.rs`
+   if it references internal `History` representation tokens (`event_author`,
+   `admitted_hashes`, `topology`, `read_state`, `admission_safe`, `NodeIdx`,
+   etc.).
 5. **The 27 SHA-256 wiring pins** ([`public_api_wiring.json`](public_api_wiring.json)):
-   Every native wrapper file in `stockfoil/src/` (the rightmost column of the
-   table in Section 4) has its SHA-256 digest pinned so no native adapter can
-   silently diverge from the verified core without an explicit review.
+   Every native wrapper file in `stockfoil/src/` has its SHA-256 digest pinned
+   so no native adapter can silently diverge from the verified core without
+   review.
 
 ### B. Hands-On: How to Check That the Tooling Actually Works
 
@@ -402,16 +410,14 @@ PYTHONDONTWRITEBYTECODE=1 python3 verification/test_trusted_audit.py
 Expect `verify.sh` to report:
 - `Trust audit passed: 65 explicit library contracts (48 Rust/stdlib + 5 BLAKE3 + 3 Ed25519 + 9 Hexane; not proofs).`
 - `229 verified, 0 errors` on the `--no-cheating` core subset, and
-- `2757+ verified, 0 errors` on the full suite (including `spec.rs`).
+- `2800+ verified, 0 errors` on the full suite (including `spec.rs`).
 
-`test_trusted_audit.py` runs **171 negative tests** against `check_trusted.py`
-itself (testing forged `assume`/`admit`/`external_body` tokens, tampered SHA-256
-pins, mismatched `Cargo.lock` versions, symlink tricks, and `#[path]` escapes).
+`test_trusted_audit.py` runs **172 negative tests** against `check_trusted.py`
+itself (including forged `assume`/`admit`/`external_body` tokens, tampered
+SHA-256 pins, mismatched `Cargo.lock` versions, symlink/`#[path]` escapes, and
+coupling `spec.rs` back to internal `History` identifiers).
 
-#### 2. Fast single-module command (~23 seconds) for testing `spec.rs`
-
-When experimenting with `spec.rs`, you don't need to wait ~3 minutes for all
-2,757 proofs—verify just `spec` and `spec_refinement`:
+#### 2. Fast single-module command (~25 seconds) for testing `spec.rs`
 
 ```sh
 args=$(python3 verification/blake3_args.py)
@@ -422,42 +428,32 @@ verus --crate-type lib --edition 2024 --cfg stockfoil_stdlib \
   "${deps[@]}" verification/main.rs
 ```
 
-#### 3. Prove `spec.rs` is not vacuous: inject a false claim into `spec.rs`
+#### 3. Test that `AbstractHistory` and `spec.rs` cannot be lied to
 
-If a precondition in `spec.rs` were accidentally `false` (vacuous), Verus would
-happily "prove" anything after `==>`. Test that it is *not* vacuous by changing
-a postcondition in [`verification/spec.rs`](spec.rs)—for example:
+Try either of these experiments:
 
-- In `empty_history()`, change `history.admitted_hashes().is_empty()` to
-  `!history.admitted_hashes().is_empty()`, **or**
-- In `start_receive(...)`, remove `options.format.bytes_view() == ...` and claim
-  `out is Ok` unconditionally, **or**
-- In `admitted_history_is_parent_closed(history)`, add `ensures false`.
+- **Falsify a postcondition in `spec.rs`:** In `empty_history()`, change
+  `history_model(&history) == empty_abstract_history()` to
+  `history_model(&history) != empty_abstract_history()`, or in
+  `admitted_history_is_parent_closed`, add `ensures false`, and re-run step 2 ->
+  Verus rejects it with `error: postcondition not satisfied`.
+- **Try corrupting `model` in `spec_refinement.rs`:** Change
+  `author: history.event_author(h)` inside `spec_refinement::model` to a dummy
+  `author: Author([0u8; 32])` and re-run step 2 -> Verus immediately fails
+  **both** the read-side bridge (`observe_commit_matches_model`) **and** the
+  write-side bridges (`publish_commit_model_effect`,
+  `installed_matches_abstract`)!
 
-Re-run the single-module Verus command from step 2: Verus will fail within ~23
-seconds with `error: postcondition not satisfied` pointing at the exact line in
-`verification/spec.rs`. Then revert with `jj restore verification/spec.rs`.
+#### 4. Test that Verus checks real production Rust code & `check_trusted.py` catches escapes
 
-#### 4. Prove Verus checks real production Rust code: introduce a bug in `stockfoil/src/verified/`
-
-Edit an actual production Rust file compiled by `cargo build`, such as:
-
-- **Skip signature verification:** In
+- **Break production Rust code:** In
   [`stockfoil/src/verified/signature_check.rs`](../stockfoil/src/verified/signature_check.rs),
   comment out `if !key.verify_strict(&hash.0, &signature.0) { return Err(...); }`
-  so `verify_signature` returns `Ok(())` for invalid signatures, and run:
-  ```sh
-  verus --crate-type lib --edition 2024 --cfg stockfoil_stdlib \
-    --triggers-mode silent --verify-only-module signature_check \
-    "${deps[@]}" verification/main.rs
-  ```
-  Verus immediately rejects the broken Rust code (`postcondition not satisfied`
-  on `(out is Ok) == accepted(*author, *hash, *signature)`).
-- **Try sneaking in a proof escape:** Add `proof { assume(false); }` anywhere in
-  `verification/spec_refinement.rs` or edit a single byte of
-  `stockfoil/src/ledger.rs`, then run `python3 verification/check_trusted.py`:
-  it exits immediately with a non-zero error naming the offending file.
+  and run `--verify-only-module signature_check` -> Verus immediately rejects
+  the broken Rust implementation.
+- **Try coupling `spec.rs` or sneaking in `assume(false)`:** Add
+  `// event_author` to `verification/spec.rs` or `proof { assume(false); }` to
+  `verification/spec_refinement.rs` and run `python3 verification/check_trusted.py`
+  -> it fails immediately naming the violation.
 
-Revert any experiment with `jj restore`. For broader fault-injection
-diagnostics, [`check_mutations.py`](check_mutations.py) also catalogs targeted
-production mutations that Verus is required to reject.
+Revert any experiment with `jj restore`.

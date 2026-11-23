@@ -13,7 +13,7 @@ use crate::{
 };
 pub(crate) use crate::spec::exact_items;
 pub(crate) use crate::spec::item_dependencies;
-pub(crate) use crate::spec::certificate_members;
+pub(crate) use crate::spec_refinement::concrete_certificate_members as certificate_members;
 use vstd::prelude::*;
 
 verus! {

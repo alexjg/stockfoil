@@ -3,7 +3,7 @@
 use crate::{commit_hash::CommitHash, export_cursor::{ExportCursor,item_view}, export_item::{ExportItem,reconstruction_same_shape},
     export_plan::ExportPlan, history::History, history_data::ItemId, replay_delta, replay_export,
     roundtrip_export::hashes, sync_snapshot};
-pub(crate) use crate::spec::kept_installed;
+pub(crate) use crate::spec_refinement::concrete_kept_installed as kept_installed;
 use vstd::prelude::*;
 
 verus! {

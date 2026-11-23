@@ -12,12 +12,18 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Operations between history visits may grow the graph and admitted set.
-/// Reusing a cached wait also needs an unchanged admitted set at equal epochs.
+/// Operations between history visits may grow the graph and admitted set,
+/// while preserving every previously delivered commit's author and ordered
+/// parents. Reusing a cached wait also needs an unchanged admitted set at
+/// equal epochs.
 pub(crate) open spec fn history_progress(before: &History, after: &History) -> bool {
     &&& after.history_id() == before.history_id()
     &&& (before.drafts_indexed() ==> after.drafts_indexed())
     &&& after.read_state().extends(before.read_state())
+    &&& (forall|h: CommitHash| #[trigger] before.known(h) ==>
+        after.known(h)
+            && after.event_author(h) == before.event_author(h)
+            && after.event_parents(h) == before.event_parents(h))
     &&& before.admitted_hashes().subset_of(after.admitted_hashes())
     &&& before.epoch_view() <= after.epoch_view()
     &&& (before.epoch_view() == after.epoch_view() ==> before.admitted_hashes() == after.admitted_hashes())

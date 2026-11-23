@@ -12,7 +12,7 @@ use crate::{
     wire_header_encode,
 };
 use std::sync::Arc;
-pub(crate) use crate::spec::destination_ready;
+pub(crate) use crate::spec_refinement::concrete_destination_ready as destination_ready;
 use vstd::prelude::*;
 
 verus! {
