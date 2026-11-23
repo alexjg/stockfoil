@@ -1,7 +1,7 @@
 //! Full constructor-to-exhaustion consumers, without assumed pending state or counts.
 use vstd::prelude::*;
-use crate::{traversal_init as init, traversal_step as step, pending, topology::Topology,
-    tree::Clock, clock::NodeIdx, graph};
+use crate::{history::traversal_init as init, history::traversal_step as step, history::pending, history::topology::Topology,
+    history::tree::Clock, history::clock::NodeIdx, graph};
 
 verus! {
 
@@ -10,7 +10,7 @@ pub(crate) fn construct_and_drain<P>(t: &Topology<P>, differences: &[(&Clock, &C
     ensures out@.no_duplicates(),
         forall|n: NodeIdx| out@.contains(n) == init::requested(t, differences@, n),
         forall|n: NodeIdx| out@.contains(n) == (exists|i: int| 0 <= i < differences.len()
-            && crate::difference::delta_member(crate::difference::tables_view(t.tables_view()), differences[i].0, differences[i].1, n)),
+            && crate::history::difference::delta_member(crate::history::difference::tables_view(t.tables_view()), differences[i].0, differences[i].1, n)),
         forall|i: int, j: int| 0 <= i < j < out.len() ==> !graph::reaches(t.graph(), out[j]@ as int, out[i]@ as int),
 {
     proof { t.established(); }
@@ -24,7 +24,7 @@ pub(crate) fn construct_and_drain<P>(t: &Topology<P>, differences: &[(&Clock, &C
     let exhausted = step::next(t, &mut p, &mut q, &mut remaining);
     assert(exhausted is None && remaining == 0);
     assert forall|n: NodeIdx| out@.contains(n) == (exists|i: int| 0 <= i < differences.len()
-        && crate::difference::delta_member(crate::difference::tables_view(t.tables_view()), differences[i].0, differences[i].1, n)) by {
+        && crate::history::difference::delta_member(crate::history::difference::tables_view(t.tables_view()), differences[i].0, differences[i].1, n)) by {
         init::requested_difference(t, differences@, n);
     }
     out

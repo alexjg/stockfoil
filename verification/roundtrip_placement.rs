@@ -2,11 +2,11 @@
 //! pasts. The recipient may not know the offered members, and may know other
 //! branches. Equality of a hash alone does not assume hash injectivity.
 use crate::{
-    bundle_meta::BundleMeta, commit_hash::CommitHash, fragment_equivalence as cutmodel, graph,
-    history::History, history_data::ItemId, history_equivalence as eq,
-    placement_refinement as walk, received_dependencies::{dependency_set,external_refs},
+    meta::BundleMeta, commit_hash::CommitHash, fragment_equivalence as cutmodel, graph,
+    history::History, history::data::ItemId, history_equivalence as eq,
+    placement_refinement as walk, history::received_dependencies::{dependency_set,external_refs},
     received_placement_refinement as place, roundtrip_file::{placement_for,receiver_ready},
-    received_publication::handoff_draft_headroom,
+    history::received_publication::handoff_draft_headroom,
 };
 use vstd::prelude::*;
 
@@ -178,7 +178,7 @@ pub(crate) proof fn import_placement(source: &History, receiver: &History, meta:
     symmetric(source,receiver,dependency_set(external_refs(meta.members@),meta.id));
     if let ItemId::Fragment(range) = meta.id {
         let ext = external_refs(meta.members@);
-        let level = crate::publication::depth_value(range.head) as usize;
+        let level = crate::history::publication::depth_value(range.head) as usize;
         let dependencies = dependency_set(ext,meta.id);
         assert(ext.subset_of(dependencies) && range.boundary@.subset_of(dependencies));
         let a = place::stops(source,ext,level); let b = place::stops(receiver,ext,level);
@@ -212,7 +212,7 @@ pub(crate) proof fn establish_receiver_ready(source: &History, receiver: &Histor
     import_placement(source,receiver,meta,hashes);
     assert forall|i:int| #![trigger hashes[i]] 0 <= i < hashes.len() && receiver.known(hashes[i]) implies
         receiver.event_author(hashes[i]) == meta.members[i].author
-            && receiver.event_parents(hashes[i]) == crate::member_shape::resolved_parents(hashes,meta.members[i]) by {
+            && receiver.event_parents(hashes[i]) == crate::meta::resolved_parents(hashes,meta.members[i]) by {
         assert(source.known(hashes[i]));
     }
 }

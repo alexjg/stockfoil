@@ -1,7 +1,7 @@
 //! Actual resume/advance/checkpoint consumers, not a model source.
 use vstd::prelude::*;
-use crate::{api_error::Error, change_plan, checkpoint::Checkpoint, commit_hash::CommitHash,
-    history::History, materialization_source::{self, Source}, view::{MaterializationCursor, ViewPoint}};
+use crate::{error::Error, history::change_plan, materialize::checkpoint::Checkpoint, commit_hash::CommitHash,
+    history::History, materialize::source::{self as materialization_source, Source}, materialize::view::{MaterializationCursor, ViewPoint}};
 
 verus! {
 
@@ -84,7 +84,7 @@ pub(crate) fn empty_resume_rejects_impossible_count() {
 pub(crate) fn nonempty_resume_stays_complete_after_growth() {
     let hash = CommitHash([7; 32]);
     let mut history = History::new();
-    let mut topology = crate::topology::Topology::new();
+    let mut topology = crate::history::topology::Topology::new();
     let root = crate::topology_examples::add(&mut topology, hash, crate::author::Author([1; 32]), &vec![]);
     history.topology = topology;
     let delivery = vec![hash];

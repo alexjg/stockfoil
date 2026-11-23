@@ -1,16 +1,16 @@
 //! Checked transitions from an exhausted saved capture to current follow views.
 use vstd::prelude::*;
 use crate::{author::Author,commit_hash::CommitHash,history::History,history_equivalence as eq,
-    checkpoint::{Checkpoint,Follow},ledger::Ledger,materialization_driver::Materialization,
-    materialization_source as source,view::{MaterializationCursor,ViewPoint},write_permissions::WritePermissions,
+    materialize::checkpoint::{Checkpoint,Follow},ledger::Ledger,materialize::Materialization,
+    materialize::source as source,materialize::view::{MaterializationCursor,ViewPoint},write_permissions::WritePermissions,
     write_permission::WritePermission,replay_fresh as fresh};
 
 verus! {
 
-pub(crate) fn saved_then_fresh(mode:u8,granted:bool,supports:bool) {
+pub(crate) fn saved_then_fresh(format:crate::meta::FormatId,mode:u8,granted:bool,supports:bool) {
     let root = CommitHash([1;32]); let child = CommitHash([2;32]); let author = Author([3;32]);
     assert(root.0[0] != child.0[0]); assert(root != child);
-    let mut ta = crate::topology::Topology::new(); let mut tb = crate::topology::Topology::new();
+    let mut ta = crate::history::topology::Topology::new(); let mut tb = crate::history::topology::Topology::new();
     let ar = crate::replay_examples::add(&mut ta,root,author,&vec![],10);
     let pa = vec![root]; let ghost ra = pa@.map(|i:int,h:CommitHash| ta.hashes()[h]);
     assert(ra =~= seq![ar]); proof { crate::topology_examples::singleton_parent(ar); }
@@ -21,12 +21,12 @@ pub(crate) fn saved_then_fresh(mode:u8,granted:bool,supports:bool) {
     let bc = crate::replay_examples::add(&mut tb,child,author,&pb,200);
     let mut ha = History::new(); let mut hb = History::new(); ha.topology=ta; hb.topology=tb;
     // These are stored signed-head data, not a proof of authentication/admission.
-    proof { crate::stdlib::commit_order_model(); }
+    proof { crate::trusted::stdlib::commit_order_model(); }
     ha.admitted_heads = std::collections::BTreeSet::new(); hb.admitted_heads = std::collections::BTreeSet::new();
     ha.admitted_heads.insert(root); hb.admitted_heads.insert(root);
     let policy = if granted { WritePermissions::new().with_unlisted(WritePermission::Unbounded) } else { WritePermissions::new() };
-    let a = Ledger {history:ha,author,options:(),permissions:policy.clone(),policy_epoch:0,queue:()};
-    let b = Ledger {history:hb,author,options:(),permissions:policy,policy_epoch:0,queue:()};
+    let a = Ledger {history:ha,author,options:crate::admission::ReceiveOptions::new(format.copied()),permissions:policy.clone(),policy_epoch:0,queue:crate::queue::Queue::new()};
+    let b = Ledger {history:hb,author,options:crate::admission::ReceiveOptions::new(format),permissions:policy,policy_epoch:0,queue:crate::queue::Queue::new()};
     let base = MaterializationCursor::new(); let old_target = ViewPoint::from_parts(vec![root],WritePermissions::new());
     let saved = Checkpoint::default().prepare_next(&base,&old_target,&vec![root],0,&None);
     proof {
@@ -66,7 +66,7 @@ pub(crate) fn saved_then_fresh(mode:u8,granted:bool,supports:bool) {
         assert(a.history.delivered_heads_set() =~= Set::empty().insert(child)); assert(b.history.delivered_heads_set() =~= Set::empty().insert(child));
         assert(session.left.source_consistent() && session.left.checkpoint_consistent() && session.left.counters_consistent());
         assert(session.left.guard_valid(&a.history_view()));
-        assert(crate::materialization_driver::binding_known(&a.history_view(),&session.left.checkpoint));
+        assert(crate::materialize::binding_known(&a.history_view(),&session.left.checkpoint));
         assert(session.left.checkpoint.progress_view() is None && session.left.protocol.pending_value() is None);
         assert(session.left.source is None || session.left.source.unwrap().finished());
         assert(a.history_view().follow_heads_set(&session.left.checkpoint.follow_view()).subset_of(a.history_view().read_state().hashes.dom()));
@@ -87,10 +87,10 @@ pub(crate) fn saved_then_fresh(mode:u8,granted:bool,supports:bool) {
 
 }
 
-pub(crate) fn already_current() {
+pub(crate) fn already_current(format:crate::meta::FormatId) {
     let hx = History::new(); let hy = History::new(); let author = Author([1;32]);
-    let a = Ledger {history:hx,author,options:(),permissions:WritePermissions::new(),policy_epoch:0,queue:()};
-    let b = Ledger {history:hy,author,options:(),permissions:WritePermissions::new(),policy_epoch:0,queue:()};
+    let a = Ledger {history:hx,author,options:crate::admission::ReceiveOptions::new(format.copied()),permissions:WritePermissions::new(),policy_epoch:0,queue:crate::queue::Queue::new()};
+    let b = Ledger {history:hy,author,options:crate::admission::ReceiveOptions::new(format),permissions:WritePermissions::new(),policy_epoch:0,queue:crate::queue::Queue::new()};
     let mut x = Materialization::new(Follow::Working,false); let mut y = Materialization::new(Follow::Working,false);
     proof {
         a.representation(); b.representation(); a.history.representation(); b.history.representation(); a.history.empty_facts(); b.history.empty_facts();
@@ -100,7 +100,7 @@ pub(crate) fn already_current() {
         assert(y.checkpoint.cursor_view().delivery_view() =~= Seq::<CommitHash>::empty());
         assert(x.checkpoint.cursor_view().target_view().heads_view() =~= Seq::<CommitHash>::empty());
         assert(y.checkpoint.cursor_view().target_view().heads_view() =~= Seq::<CommitHash>::empty());
-        crate::stdlib::commit_order_model();
+        crate::trusted::stdlib::commit_order_model();
         vstd::std_specs::btree::axiom_increasing_seq_meaning::<CommitHash>(Seq::empty());
         assert(!x.poisoned && x.protocol.pending_value() is None && x.checkpoint.progress_view() is None && x.owner is None);
         assert(x.checkpoint.cursor_view().delivery_view().to_set() == a.history.delivered_heads_set());

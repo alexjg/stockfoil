@@ -13,8 +13,10 @@ API, and the TCB;
 ## Boundaries
 
 - [The verifier harness](main.rs) checks the same Rust bodies Cargo builds from
-  `stockfoil/src/verified/`; specifications and ghost code are erased in
-  ordinary builds. Pure refinements and proof consumers live in `verification/`.
+  `stockfoil/src/`; specifications and ghost code are erased in ordinary builds,
+  while any Cargo-only `#[cfg(not(verus_keep_ghost))]` glue lives in the same
+  module and is pinned in [`public_api_wiring.json`](public_api_wiring.json).
+  Pure refinements and proof consumers live in `verification/`.
 - The [trust audit](check_trusted.py) enforces **65 explicit contracts**:
   [48 Rust/stdlib](trusted_stdlib.json), [5 BLAKE3](trusted_blake3.json),
   [3 Ed25519](trusted_ed25519.json), and [9 Hexane](trusted_hexane.json).
@@ -32,7 +34,7 @@ API, and the TCB;
 
 ## Custom codec proofs
 
-In a Verus implementation of [`Codec`](../stockfoil/src/verified/codec.rs),
+In a Verus implementation of [`Codec`](../stockfoil/src/codec.rs),
 opt in with `lossless`, define the `encodes` relation, and prove the trait's
 `encode` and `decode` postconditions. To compose the
 [Document round trip](document_export_roundtrip.rs), also prove

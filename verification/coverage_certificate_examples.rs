@@ -1,8 +1,8 @@
 //! Actual all-row crypto checks, fresh construction and budgeted retention.
 //! The kept state is proved; native row extraction/serialization remains separate.
 use vstd::prelude::*;
-use crate::{coverage_certificate as cert,coverage_run_examples as driver,coverage_run as run,
-    coverage_index::Coverage,member_shape::{MemberShape,ParentRef,links_valid},signature_rows::{self,Evidence}};
+use crate::{coverage_certificate as cert,coverage_run_examples as driver,admission::coverage_run as run,
+    admission::coverage_index::Coverage,meta::{MemberShape,ParentRef,links_valid},admission::signature_rows::{self,Evidence}};
 verus! {
 pub(crate) open spec fn accepted_kept(members: Seq<MemberShape>,hashes: Seq<crate::commit_hash::CommitHash>,rows: Seq<Evidence>,needed: Seq<usize>,n: int) -> bool {
     exists|r: usize| needed.contains(r) && r < rows.len() && rows[r as int].author == members[n].author
@@ -18,7 +18,7 @@ pub(crate) proof fn accepted_kept_fact(members: Seq<MemberShape>,hashes: Seq<cra
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
 pub(crate) fn checked_certificate(members: &[MemberShape],hashes: &[crate::commit_hash::CommitHash],evidence: &[Evidence],budget: usize)
-    -> (out: Result<Option<Coverage>,crate::api_error::Error>)
+    -> (out: Result<Option<Coverage>,crate::error::Error>)
     requires links_valid(members@),hashes.len() == members.len(),
         ((members.len()+63)/64)*run::cost_prefix(members@,members.len() as int) <= usize::MAX,
     ensures match out {
@@ -53,8 +53,8 @@ pub(crate) fn checked_certificate(members: &[MemberShape],hashes: &[crate::commi
 pub(crate) fn dominated_row_witness() {
     let a=crate::author::Author([1u8;32]);
     let members=vec![MemberShape {author:a,parents:vec![]},MemberShape {author:a,parents:vec![ParentRef::Member(0)]}];
-    let evidence=vec![Evidence {author:a,member:0,signature:crate::history_data::Signature([0u8;64])},
-        Evidence {author:a,member:1,signature:crate::history_data::Signature([0u8;64])}];
+    let evidence=vec![Evidence {author:a,member:0,signature:crate::history::data::Signature([0u8;64])},
+        Evidence {author:a,member:1,signature:crate::history::data::Signature([0u8;64])}];
     let ghost g=crate::coverage_refinement::member_graph(members@);
     assert(g[0] =~= ISet::<int>::empty());assert(g[1] =~= ISet::empty().insert(0int));
     proof {

@@ -1,8 +1,8 @@
 //! Nonempty witnesses for the production difference enumeration.
 use vstd::prelude::*;
-use crate::clock::NodeIdx;
-use crate::tree::Clock;
-use crate::difference::*;
+use crate::history::clock::NodeIdx;
+use crate::history::tree::Clock;
+use crate::history::difference::*;
 
 verus! {
 

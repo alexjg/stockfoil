@@ -1,5 +1,10 @@
 use super::*;
-use crate::{Author, Signature};
+use crate::Author;
+use crate::meta::Evidence;
+use crate::{
+    BundleMeta, CommitHash, Error, FormatId, FragmentRange, ItemId, Limits, MemberShape, ParentRef,
+    Signature,
+};
 
 #[test]
 fn header_round_trip_keeps_evidence_only_signers_and_ordered_parent_slots() {
@@ -29,7 +34,7 @@ fn complete_header_round_trip_at_exact_limits_with_body_suffix() {
     let metadata = meta();
     let format = FormatId::new(&"x".repeat(128)).unwrap();
     let (encoded, payload_len) =
-        crate::verified::wire_header_encode::encode(&metadata, format.as_str().as_bytes()).unwrap();
+        crate::wire::header_encode::encode(&metadata, format.as_str().as_bytes()).unwrap();
     assert_eq!(encoded, encode_header(&metadata, &format));
     let mut limits = Limits::default();
     limits.max_header_bytes = payload_len;

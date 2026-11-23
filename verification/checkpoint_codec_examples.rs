@@ -1,6 +1,6 @@
 //! Actual public checkpoint serialization and transfer into the resumed driver.
 use vstd::prelude::*;
-use crate::{checkpoint::Checkpoint, materialization_driver::Materialization};
+use crate::{materialize::checkpoint::Checkpoint, materialize::Materialization};
 
 verus! {
 
@@ -10,7 +10,7 @@ pub fn public_checkpoint_roundtrip(checkpoint:&Checkpoint) {
     proof { decoded.same_codec_data(checkpoint); }
     assert(decoded.same(checkpoint));
     assert(decoded.rejected_view() == checkpoint.rejected_view());
-    assert(crate::checkpoint::same_progress(decoded.progress_view(),checkpoint.progress_view()));
+    assert(crate::materialize::checkpoint::same_progress(decoded.progress_view(),checkpoint.progress_view()));
 }
 
 pub fn deterministic_checkpoint_bytes(a:&Checkpoint,b:&Checkpoint)

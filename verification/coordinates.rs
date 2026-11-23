@@ -1,8 +1,8 @@
 //! Mathematical view of persistent AVL clock entries. `tree_refinement` connects
 //! this view to actual tree lookup and masking; history callers remain to prove.
 use vstd::prelude::*;
-pub(crate) use crate::clock::NodeIdx;
-use crate::clock::below;
+pub(crate) use crate::history::clock::NodeIdx;
+use crate::history::clock::below;
 verus! {
 pub type Entry = (usize, NodeIdx);
 

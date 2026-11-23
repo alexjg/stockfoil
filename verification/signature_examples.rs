@@ -1,9 +1,9 @@
 //! Actual signature-check consumers, relative to accepted backend predicates.
 //! No key-holder action, unforgeability or coverage theorem is assumed.
 use vstd::prelude::*;
-use crate::{api_error::Error, author::Author, commit_hash::CommitHash, history_data::Signature,
-    ed25519_boundary::{valid_public_key,valid_signature}, signature_check,
-    signature_rows::{self,Evidence,rows_accepted,row_accepted}};
+use crate::{error::Error, author::Author, commit_hash::CommitHash, history::data::Signature,
+    trusted::ed25519_boundary::{valid_public_key,valid_signature}, admission::signature_check,
+    admission::signature_rows::{self,Evidence,rows_accepted,row_accepted}};
 
 verus! {
 pub(crate) fn exact_work_unit() { assert(signature_rows::SIGNATURE_COST == 16*1024); }

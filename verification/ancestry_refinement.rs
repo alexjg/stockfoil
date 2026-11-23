@@ -1,9 +1,9 @@
 //! Parent-edge meaning and append stability of the real cached walk's output.
 use vstd::prelude::*;
 use std::sync::Arc;
-use crate::{ancestry_walk::{self, summarizes}, graph, storage::{self, Node},
-    storage_refinement::{graph_of, parent_set}, clock::{NodeIdx, below}, tree::Clock,
-    chain_selection_refinement::labels, difference::tables_view};
+use crate::{history::ancestry_walk::{self, summarizes}, graph, history::storage::{self, Node},
+    storage_refinement::{graph_of, parent_set}, history::clock::{NodeIdx, below}, history::tree::Clock,
+    chain_selection_refinement::labels, history::difference::tables_view};
 
 verus! {
 

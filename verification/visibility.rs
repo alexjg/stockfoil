@@ -1,7 +1,7 @@
 //! Permission policy is stated using parent reachability, independently of clocks.
 use vstd::prelude::*;
 use crate::coordinates::{Entry, member, permitted};
-use crate::clock::below;
+use crate::history::clock::below;
 use crate::graph::*;
 pub use crate::authorization::*;
 
@@ -12,7 +12,7 @@ verus! {
 // The wrapper must still establish these premises from its maps and iterators.
 pub open spec fn compiled_bounds(
     g: Graph, chains: Seq<usize>, authors: Seq<usize>, heads: ISet<int>,
-    perms: IMap<usize, Permission>, entries: Seq<Entry>, bounds: Seq<Option<crate::clock::NodeIdx>>,
+    perms: IMap<usize, Permission>, entries: Seq<Entry>, bounds: Seq<Option<crate::history::clock::NodeIdx>>,
     frontiers: IMap<usize, Seq<Entry>>,
 ) -> bool {
     &&& bounds.len() == entries.len()
@@ -32,7 +32,7 @@ pub open spec fn compiled_bounds(
 
 proof fn entry_permission(
     g: Graph, chains: Seq<usize>, authors: Seq<usize>, heads: ISet<int>,
-    perms: IMap<usize, Permission>, entries: Seq<Entry>, bounds: Seq<Option<crate::clock::NodeIdx>>,
+    perms: IMap<usize, Permission>, entries: Seq<Entry>, bounds: Seq<Option<crate::history::clock::NodeIdx>>,
     frontiers: IMap<usize, Seq<Entry>>, i: int, a: usize,
 )
     requires
@@ -59,7 +59,7 @@ proof fn entry_permission(
 
 pub proof fn mask_matches_policy(
     g: Graph, chains: Seq<usize>, authors: Seq<usize>, heads: ISet<int>,
-    perms: IMap<usize, Permission>, entries: Seq<Entry>, bounds: Seq<Option<crate::clock::NodeIdx>>,
+    perms: IMap<usize, Permission>, entries: Seq<Entry>, bounds: Seq<Option<crate::history::clock::NodeIdx>>,
     frontiers: IMap<usize, Seq<Entry>>, a: usize,
 )
     requires

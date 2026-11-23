@@ -1,7 +1,7 @@
 //! Actual readiness/placement consumers, including the completed transport
 //! producer. No successful readiness/publication callback is assumed.
 use vstd::prelude::*;
-use crate::{history::History,commit_hash::CommitHash,clock::NodeIdx,author::Author,publication::{Prepared,depth_value},received_readiness::{self as ready,Readiness},received_placement_refinement as placement,placement_refinement as walk,storage_refinement::parent_set,admission_session::AdmissionSession,verifier_evidence::Verified};
+use crate::{history::History,commit_hash::CommitHash,history::clock::NodeIdx,author::Author,history::publication::{Prepared,depth_value},history::received_readiness::{self as ready,Readiness},received_placement_refinement as placement,placement_refinement as walk,storage_refinement::parent_set,admission::session::AdmissionSession,admission::verifier_evidence::Verified};
 verus! {
 broadcast use {vstd::seq::group_seq_lemmas,vstd::seq_lib::group_seq_properties};
 pub(crate) fn completed_session_drives_actual_readiness(history: &History,session: &AdmissionSession)
@@ -14,7 +14,7 @@ pub(crate) fn completed_session_drives_actual_readiness(history: &History,sessio
         Ok(Readiness::Ready {undelivered:_})=>{
             proof {ready::ready_facts(history,&**value);}
             assert(history.received_matches(value.hashes.contents(),value.meta.members@));
-            assert(crate::received_dependencies::dependency_set(crate::received_dependencies::external_refs(value.meta.members@),value.meta.id).subset_of(history.admitted_hashes()));
+            assert(crate::history::received_dependencies::dependency_set(crate::history::received_dependencies::external_refs(value.meta.members@),value.meta.id).subset_of(history.admitted_hashes()));
         },
         Ok(Readiness::Waiting(hash))=>{assert(!history.admitted_hashes().contains(hash));assert(ready::dependencies(&**value).contains(hash));},
         Err(_)=>{},
@@ -33,7 +33,7 @@ pub(crate) fn completed_session_through_member_publication(history: &mut History
     if let Ok(Readiness::Ready {undelivered})=status {
         proof {ready::ready_facts(history,&**value);value.evidence_facts();}
         let ids=if undelivered {
-            match crate::received_handoff::bind_payloads(payloads,value.hashes.as_slice().len()) {Ok(ids)=>ids,Err(_)=>return}
+            match crate::history::received_handoff::bind_payloads(payloads,value.hashes.as_slice().len()) {Ok(ids)=>ids,Err(_)=>return}
         } else {Vec::new()};
         proof {
             assert forall|i: int| 0 <= i < value.hashes.contents().len() && !history.known(value.hashes.contents()[i]) implies i < ids.len() by {}
@@ -61,12 +61,12 @@ pub(crate) fn matching_stored_depths_link_ready_to_wire_threshold_rule(history: 
     let result=ready::readiness(history,value);
     if let Ok(Readiness::Ready {..})=result {
         proof {ready::ready_facts(history,value);}
-        assert(match value.meta.id {crate::history_data::ItemId::Commit(_)=>true,crate::history_data::ItemId::Fragment(range)=>placement::design_placement(history,range,value.hashes.contents(),value.external@)});
+        assert(match value.meta.id {crate::history::data::ItemId::Commit(_)=>true,crate::history::data::ItemId::Fragment(range)=>placement::design_placement(history,range,value.hashes.contents(),value.external@)});
     }
 }
 pub(crate) fn empty_external_walk_produces_no_stops(history: &History) {
     proof {history.topology.established();history.topology.parent_graph_facts();history.topology.node_count_bound();}
-    let roots: Vec<NodeIdx>=Vec::new();let output=crate::placement_walk::threshold_stops(history.topology.nodes(),history.topology.parent_ids(),roots,1);
+    let roots: Vec<NodeIdx>=Vec::new();let output=crate::history::placement_walk::threshold_stops(history.topology.nodes(),history.topology.parent_ids(),roots,1);
     proof {
         assert(parent_set(Seq::empty()) =~= ISet::<int>::empty());
         assert forall|h: CommitHash| !walk::stop_hashes(history.topology.nodes_view(),history.topology.ids_view(),1,Seq::empty()).contains(h) by {
@@ -86,7 +86,7 @@ pub(crate) fn actual_one_node_walk_stops_at_unlisted_threshold() {
         assert(depth_value(root) == 32);
     }
     let idx=history.topology.by_hash().delivered(&root);let roots=vec![idx];assert(roots@ == seq![idx]);
-    let output=crate::placement_walk::threshold_stops(history.topology.nodes(),history.topology.parent_ids(),roots,1);
+    let output=crate::history::placement_walk::threshold_stops(history.topology.nodes(),history.topology.parent_ids(),roots,1);
     proof {
         assert(history.topology.nodes_view().len() == 1);assert(idx@ == 0);
         assert forall|h: CommitHash| walk::stop_hashes(history.topology.nodes_view(),history.topology.ids_view(),1,seq![idx]).contains(h) == (h == root) by {

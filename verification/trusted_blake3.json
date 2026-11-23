@@ -1,5 +1,5 @@
 {
-  "stockfoil/src/verified/blake3_boundary.rs": {
+  "stockfoil/src/trusted/blake3_boundary.rs": {
     "sha256": "a01524e63eb529f25a4ce7a48fd149faaef5a5024ec5100001155de19136e08d",
     "contracts": [
       "BLAKE3-TYPE-1",

@@ -1,7 +1,7 @@
 //! Connect the new sender-side checker to the schedule premise of the
 //! finite sync theorem, using manifests projected from actual export items.
-use crate::{commit_hash::CommitHash, export_item::ExportItem, history::History,
-    replay_schedule::{self, Artifact, Blocked}, sync_snapshot};
+use crate::{commit_hash::CommitHash, history::export_item::ExportItem, history::History,
+    history::replay_schedule::{self, Artifact, Blocked}, sync_snapshot};
 use std::collections::BTreeSet;
 use vstd::prelude::*;
 
@@ -76,9 +76,9 @@ pub(crate) fn check_export_schedule(initial: &History, admitted: &BTreeSet<Commi
 /// through the ordinary export API. The plan order also works if the
 /// receiver already has compatible admitted history.
 #[verifier::spinoff_prover]
-pub(crate) proof fn replay_plan_supplies_schedule(source: &History, plan: &crate::export_plan::ExportPlan,
+pub(crate) proof fn replay_plan_supplies_schedule(source: &History, plan: &crate::history::export_plan::ExportPlan,
     items: Seq<ExportItem>, initial: &History)
-    requires source.replay_plan(plan), crate::replay_export::planned_items(source,plan,items),
+    requires source.replay_plan(plan), crate::history::replay_export::planned_items(source,plan,items),
     ensures sync_snapshot::dependency_schedule(initial,items,Seq::new(items.len(),|i:int| i)),
 {
     source.replay_plan_order(plan,items);
@@ -93,7 +93,7 @@ pub(crate) proof fn replay_plan_supplies_schedule(source: &History, plan: &crate
             initial.admitted_hashes().contains(h) || exists|j:int| 0 <= j < i
                 && crate::roundtrip_export::hashes(&items[order[j]]).to_set().contains(h) by {
         assert(order[i] == i);
-        assert(crate::replay_export::needs(&items[i]).contains(h));
+        assert(crate::history::replay_export::needs(&items[i]).contains(h));
         let j = choose|j:int| 0 <= j < i && replay_schedule::member_hashes(&items[j]).contains(h);
         assert(order[j] == j);
         assert(crate::roundtrip_export::hashes(&items[j]).to_set().contains(h));

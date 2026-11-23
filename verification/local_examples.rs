@@ -1,13 +1,13 @@
 //! Checked users of local acknowledgement and its public query dependencies.
 use vstd::prelude::*;
 use vstd::std_specs::iter::IteratorSpec;
-use crate::{api_error::Error, author::Author, checkpoint::{Checkpoint,Follow}, commit_hash::CommitHash,
-    draft::Draft, history::History, ledger::Ledger, materialization_driver::Materialization,
-    view::{MaterializationCursor,ViewPoint}, write_permission::WritePermission, write_permissions::WritePermissions};
+use crate::{error::Error, author::Author, materialize::checkpoint::{Checkpoint,Follow}, commit_hash::CommitHash,
+    ledger::Draft, history::History, ledger::Ledger, materialize::Materialization,
+    materialize::view::{MaterializationCursor,ViewPoint}, write_permission::WritePermission, write_permissions::WritePermissions};
 
 verus! {
 
-pub(crate) fn public_local<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,draft:&Draft) {
+pub(crate) fn public_local(driver:&mut Materialization,ledger:&Ledger,draft:&Draft) {
     let ghost before = *driver;
     let out = driver.mark_local(ledger,draft);
     proof { driver.local_facts(&before,ledger,draft,out); }
@@ -29,11 +29,11 @@ pub(crate) fn public_local<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,
     }
 }
 
-pub(crate) fn eligible_local<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,draft:&Draft)
+pub(crate) fn eligible_local(driver:&mut Materialization,ledger:&Ledger,draft:&Draft)
     requires old(driver).guard_valid(&ledger.history_view()), old(driver).protocol.pending_value() is None,
         old(driver).checkpoint.progress_view() is None, !(old(driver).checkpoint.follow_view() is Signed),
         Materialization::draft_matches(ledger,draft), old(driver).sole_local(ledger,draft), old(driver).local_participates(ledger,draft),
-        crate::materialization_driver::heads_known(&ledger.history_view(),old(driver).checkpoint.cursor_view().delivery_view()),
+        crate::materialize::heads_known(&ledger.history_view(),old(driver).checkpoint.cursor_view().delivery_view()),
     ensures final(driver).current(ledger), final(driver).dirty_view(), final(driver).source is None,
         final(driver).guard_valid(&ledger.history_view()),
 {
@@ -43,7 +43,7 @@ pub(crate) fn eligible_local<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q
     assert(out is Ok);
 }
 
-pub(crate) fn collect_since<O,Q>(ledger:&Ledger<O,Q>,heads:&[CommitHash]) -> (out:Result<Vec<CommitHash>,Error>)
+pub(crate) fn collect_since(ledger:&Ledger,heads:&[CommitHash]) -> (out:Result<Vec<CommitHash>,Error>)
     ensures match out {
         Err(e) => e matches Error::UnknownCommit(h) && heads@.contains(h) && !ledger.history_view().known(h),
         Ok(hashes) => hashes@.to_set() == ledger.history_view().read_state().hashes.dom().difference(ledger.history_view().causal_from(heads@))
@@ -59,7 +59,7 @@ pub(crate) fn collect_since<O,Q>(ledger:&Ledger<O,Q>,heads:&[CommitHash]) -> (ou
 
 /// No publication assumption: the fixture uses the actual public Ledger::commit.
 /// The actual public acknowledgement then makes a nonempty pinned view current.
-pub(crate) fn nonempty_local() {
+pub(crate) fn nonempty_local(format: crate::meta::FormatId) {
     let hash = CommitHash([7;32]); let author = Author([1;32]);
     let history = History::new();
     proof { history.empty_facts(); history.representation(); }
@@ -68,13 +68,13 @@ pub(crate) fn nonempty_local() {
     proof { checkpoint.representation(); }
     checkpoint.cursor = MaterializationCursor::from_parts(Vec::new(),ViewPoint::from_parts(Vec::new(),permissions.clone()));
     proof { checkpoint.representation(); }
-    let mut ledger = Ledger { history,author,permissions,options:(),policy_epoch:0,queue:() };
+    let mut ledger = Ledger { history,author,permissions,options:crate::admission::ReceiveOptions::new(format),policy_epoch:0,queue:crate::queue::Queue::new() };
     let ghost empty = ledger;
-    let prepared = crate::publication::Prepared { hash,author,parents:Vec::new() };
+    let prepared = crate::history::publication::Prepared { hash,author,parents:Vec::new() };
     let result = ledger.commit(prepared,42);
     proof {
         ledger.commit_facts(&empty,&prepared,42,result);
-        let published = choose|published:Result<crate::publication::Delivered,Error>| ledger.history.publish_outcome(&empty.history,&prepared,42,published)
+        let published = choose|published:Result<crate::history::publication::Delivered,Error>| ledger.history.publish_outcome(&empty.history,&prepared,42,published)
             && match published {
                 Err(e) => result == Err(e),
                 Ok(_) => result matches Ok(draft) && draft.hash == prepared.hash && draft.author == prepared.author && draft.parents@ == prepared.parents@,
@@ -117,12 +117,12 @@ pub(crate) fn nonempty_local() {
     assert(current);
     let heads = driver.heads();
     assert(heads@ =~= seq![hash]);
-    let document = crate::document::Document { ledger,codec:(),storage: crate::document_stage::DocumentStorage::new() };
+    let document = crate::document::Document { ledger,codec:(),storage: crate::document::stage::DocumentStorage::new() };
     proof { document.representation(); }
     crate::step_examples::current_checkpoint(&mut driver,&document,false);
 }
 
-pub(crate) fn poisoned_local<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,draft:&Draft)
+pub(crate) fn poisoned_local(driver:&mut Materialization,ledger:&Ledger,draft:&Draft)
     requires old(driver).poisoned,
 {
     let ghost before = *driver;

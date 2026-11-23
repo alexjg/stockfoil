@@ -1,9 +1,9 @@
 //! Acknowledge a planned batch without new feedback, including existing rejections.
 use vstd::prelude::*;
-use crate::{batch_protocol::{Batch,EventView},checkpoint::Checkpoint,commit_hash::CommitHash,
-    history::History,ledger::Ledger,materialization_driver::Materialization,
-    materialization_events as events,materialization_feedback::{self as feedback,Applied},
-    materialization_complete as complete,materialization_corrections as corrections};
+use crate::{materialize::batch::{Batch,EventView},materialize::checkpoint::Checkpoint,commit_hash::CommitHash,
+    history::History,ledger::Ledger,materialize::Materialization,
+    materialize::events as events,materialize::feedback::{self as feedback,Applied},
+    materialize::complete as complete,materialize::corrections as corrections};
 
 verus! {
 
@@ -39,7 +39,7 @@ pub(crate) proof fn no_affected(history: &History,checkpoint: &Checkpoint,active
 }
 
 /// An unchanged report cannot create new corrections for already-filtered active records.
-pub(crate) fn acknowledge<O,Q>(driver: &mut Materialization,ledger: &Ledger<O,Q>,batch: Batch)
+pub(crate) fn acknowledge(driver: &mut Materialization,ledger: &Ledger,batch: Batch)
     requires old(driver).guard_valid(&ledger.history_view()),old(driver).protocol.accepts(&batch),
         old(driver).protocol.pending_value().unwrap().next.follow_view().same(&old(driver).checkpoint.follow_view()),
         !old(driver).protocol.pending_value().unwrap().restart,

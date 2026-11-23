@@ -1,7 +1,7 @@
 //! Checked preparation consumers; supplied digests carry no authentication premise.
 use vstd::prelude::*;
-use crate::{api_error::Error, author::Author, commit_hash::CommitHash, history::History,
-    ledger::Ledger, publication::Prepared, write_permissions::WritePermissions};
+use crate::{error::Error, author::Author, commit_hash::CommitHash, history::History,
+    ledger::Ledger, history::publication::Prepared, write_permissions::WritePermissions};
 verus! {
 
 pub(crate) fn arbitrary_preparation(history:&History,author:Author,parents:Vec<CommitHash>,digest:CommitHash) {
@@ -18,7 +18,7 @@ pub(crate) fn arbitrary_preparation(history:&History,author:Author,parents:Vec<C
     }
 }
 
-pub(crate) fn default_parents_always_exist<O,Q>(ledger:&Ledger<O,Q>) {
+pub(crate) fn default_parents_always_exist(ledger:&Ledger) {
     let result = ledger.prepare_metadata(None);
     assert(result is Ok);
     let metadata = result.unwrap();
@@ -28,7 +28,7 @@ pub(crate) fn default_parents_always_exist<O,Q>(ledger:&Ledger<O,Q>) {
     assert(vstd::std_specs::btree::increasing_seq(metadata.parents_view()));
 }
 
-pub(crate) fn explicit_empty_is_a_root<O,Q>(ledger:&Ledger<O,Q>,hash:CommitHash) {
+pub(crate) fn explicit_empty_is_a_root(ledger:&Ledger,hash:CommitHash) {
     let metadata = ledger.prepare_metadata(Some(Vec::new())).unwrap();
     let prepared = metadata.finish(hash);
     assert(prepared.parents@ =~= Seq::empty());
@@ -42,7 +42,7 @@ pub(crate) fn signing_tracks_public_hash(mut prepared:Prepared,replacement:Commi
     assert(bytes == replacement.0);
 }
 
-pub(crate) fn constructed_parent_selection(author:Author,root:CommitHash,digest:CommitHash) {
+pub(crate) fn constructed_parent_selection(format:crate::meta::FormatId,author:Author,root:CommitHash,digest:CommitHash) {
     let mut history = History::new();
     proof { history.empty_facts(); history.representation(); history.head_set_facts(); }
     let metadata = history.prepare_metadata(author,Vec::new()).unwrap();
@@ -54,7 +54,7 @@ pub(crate) fn constructed_parent_selection(author:Author,root:CommitHash,digest:
     proof { history.representation(); history.head_set_facts(); }
     assert(history.known(root));
     assert(history.delivered_heads_set() =~= Set::empty().insert(root));
-    let ledger = Ledger { history,author,permissions:WritePermissions::default(),options:(),queue:(),policy_epoch:0 };
+    let ledger = Ledger { history,author,permissions:WritePermissions::default(),options:crate::admission::ReceiveOptions::new(format),queue:crate::queue::Queue::new(),policy_epoch:0 };
     proof { ledger.representation(); ledger.author_facts(); }
     let selected = ledger.prepare_metadata(None).unwrap();
     assert(selected.parents_view().to_set() =~= Set::empty().insert(root));

@@ -1,8 +1,8 @@
 //! Consumers of the actual public Materialization value and history-binding guard.
 use vstd::prelude::*;
-use crate::{api_error::Error, checkpoint::{Checkpoint, Follow, InProgress}, commit_hash::CommitHash,
-    history::History, materialization_driver::{Materialization, binding_known, binding_references},
-    write_permissions::WritePermissions, view::{MaterializationCursor, ViewPoint}, batch_protocol::Batch};
+use crate::{error::Error, materialize::checkpoint::{Checkpoint, Follow, InProgress}, commit_hash::CommitHash,
+    history::History, materialize::{Materialization, binding_known, binding_references},
+    write_permissions::WritePermissions, materialize::view::{MaterializationCursor, ViewPoint}, materialize::batch::Batch};
 
 verus! {
 
@@ -71,7 +71,7 @@ pub(crate) fn fresh_resume_rejects_old_token(checkpoint: Checkpoint, old: &Batch
 /// Every binding role can fail independently, including a durable rejection absent from all heads.
 pub(crate) fn missing_reference_roles() {
     let mut history = History::new();
-    history.topology = crate::topology::Topology::new();
+    history.topology = crate::history::topology::Topology::new();
     let permissions = WritePermissions::new();
     let hash = CommitHash([9; 32]);
     proof { history.representation(); }
@@ -104,7 +104,7 @@ pub(crate) fn missing_reference_roles() {
 /// Binding does not validate interrupted traversal metadata; Source construction owns that check.
 pub(crate) fn partial_validation_is_deferred() {
     let mut history = History::new();
-    history.topology = crate::topology::Topology::new();
+    history.topology = crate::history::topology::Topology::new();
     let permissions = WritePermissions::new();
     let hash = CommitHash([9; 32]);
     let mut checkpoint = Checkpoint::default();
@@ -144,7 +144,7 @@ pub(crate) fn failed_binding_can_retry(m: &mut Materialization, first: &History,
 
 pub(crate) fn nonempty_binding() {
     let hash = CommitHash([7; 32]);
-    let mut topology = crate::topology::Topology::new();
+    let mut topology = crate::history::topology::Topology::new();
     let root = crate::topology_examples::add(&mut topology, hash, crate::author::Author([0; 32]), &vec![]);
     let mut history = History::new();
     history.topology = topology;

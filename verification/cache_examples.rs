@@ -1,8 +1,8 @@
 //! Nonempty consumers establish cache predicates through the real append path.
 use vstd::prelude::*;
 use std::sync::Arc;
-use crate::{ancestry_cache::{self, Cache}, ancestry_walk, author::Author, commit_hash::CommitHash,
-    clock::NodeIdx, storage::{self, Node}, indexes::{HashIndex, AuthorIndex}, tree::Clock,
+use crate::{history::ancestry_cache::{self, Cache}, history::ancestry_walk, author::Author, commit_hash::CommitHash,
+    history::clock::NodeIdx, history::storage::{self, Node}, history::indexes::{HashIndex, AuthorIndex}, history::tree::Clock,
     storage_refinement::graph_of, graph};
 
 verus! {
@@ -71,13 +71,13 @@ pub fn append_initialize_and_reuse_real_cells() {
 // The library boundary may preserve an arbitrary predicate. It must not silently
 // grant an application fact, nor allow initializing a false-predicate cell.
 pub fn generic_cell_has_no_ancestry_assumption() {
-    let cell = crate::stdlib::OnceValue::<u64>::new(Ghost(|value: u64| value == 7));
+    let cell = crate::trusted::stdlib::OnceValue::<u64>::new(Ghost(|value: u64| value == 7));
     let init = || -> (out: u64) ensures out == 7, { 7 };
     let value = cell.get_or_init(init);
     assert(*value == 7);
     let again = cell.get_or_init(init);
     assert(*again == 7);
-    let never = crate::stdlib::OnceValue::<u64>::new(Ghost(|_value: u64| false));
+    let never = crate::trusted::stdlib::OnceValue::<u64>::new(Ghost(|_value: u64| false));
     let empty = never.get();
     assert(empty is None);
 }

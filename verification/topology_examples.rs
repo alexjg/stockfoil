@@ -1,17 +1,17 @@
 //! Consumers start with the owned production state, not separately assumed indexes or chains.
 use vstd::prelude::*;
 use std::sync::Arc;
-use crate::{topology::{Topology, InsertError}, author::Author, commit_hash::CommitHash,
-    graph, clock::{NodeIdx, below}, storage_refinement::parent_set};
+use crate::{history::topology::{Topology, InsertError}, author::Author, commit_hash::CommitHash,
+    graph, history::clock::{NodeIdx, below}, storage_refinement::parent_set};
 
 verus! {
 
 pub fn capacity_boundaries() {
-    let last_node = crate::topology::can_append(u32::MAX as usize, 0, 0);
-    let full_parents = crate::topology::can_append(0, usize::MAX, 0);
-    let overflow = crate::topology::can_append(0, usize::MAX, 1);
-    let last_chain = crate::topology::fresh_chain(u32::MAX as usize - 1);
-    let exhausted = crate::topology::fresh_chain(u32::MAX as usize);
+    let last_node = crate::history::topology::can_append(u32::MAX as usize, 0, 0);
+    let full_parents = crate::history::topology::can_append(0, usize::MAX, 0);
+    let overflow = crate::history::topology::can_append(0, usize::MAX, 1);
+    let last_chain = crate::history::topology::fresh_chain(u32::MAX as usize - 1);
+    let exhausted = crate::history::topology::fresh_chain(u32::MAX as usize);
     assert(last_node && full_parents && !overflow);
     assert(last_chain == Some((u32::MAX - 1) as u32) && exhausted is None);
 }

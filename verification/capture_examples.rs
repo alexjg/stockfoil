@@ -1,14 +1,14 @@
 //! Capture and query the actual clocks across checked append and metadata paths.
 use vstd::prelude::*;
-use crate::{author::Author, commit_hash::CommitHash, topology::Topology, topology_examples::add,
-    captured::{self, Captured}, write_permissions::WritePermissions, write_permission::WritePermission,
+use crate::{author::Author, commit_hash::CommitHash, history::topology::Topology, topology_examples::add,
+    history::captured::{self, Captured}, write_permissions::WritePermissions, write_permission::WritePermission,
     graph, storage_refinement::parent_set, permission_refinement::resolved};
 
 verus! {
 
 /// Arbitrary borrowed production values: no caller validity or compatibility premise.
-pub(crate) fn arbitrary_membership<P>(saved: &crate::captured::Captured,
-    topology: &crate::topology::Topology<P>, hash: &crate::commit_hash::CommitHash)
+pub(crate) fn arbitrary_membership<P>(saved: &crate::history::captured::Captured,
+    topology: &crate::history::topology::Topology<P>, hash: &crate::commit_hash::CommitHash)
 {
     let contains = saved.contains(topology, hash);
     let participates = saved.participates(topology, hash);

@@ -1,13 +1,13 @@
 //! Build the entry premise for the actual Ledger kernel starting with an
 //! empty queue. The single reserve can fund either the offer or its park.
 use crate::{
-    ledger_staging::StagedBind,
-    admission_driver::observations_followed, admission_value::{Admission,ReceiveOptions},
-    api_error::Error, author::Author,
-    document_receive::{self,MemoryDecoder,memory_input_ready,memory_offer_fits,verify_memory},
-    format_id::FormatId, history::History, history_data::ItemId, ledger::Ledger,
-    ledger_admit::{self,AdmitResult,Received}, ledger_ingress::Bind,
-    ledger_drain::{DrainBudget, headroom_for_offers, item_fits, reserve_for_fewer_offers}, queue::Queue,
+    ledger::staging::StagedBind,
+    admission::driver::observations_followed, admission::{Admission,ReceiveOptions},
+    error::Error, author::Author,
+    document::receive::{self as document_receive,MemoryDecoder,memory_input_ready,memory_offer_fits,verify_memory},
+    meta::FormatId, history::History, history::data::ItemId, ledger::Ledger,
+    ledger::admit::{self as ledger_admit,AdmitResult,Received}, ledger::Bind,
+    ledger::drain::{DrainBudget, headroom_for_offers, item_fits, reserve_for_fewer_offers}, queue::Queue,
 };
 use vstd::prelude::*;
 
@@ -35,7 +35,7 @@ pub(crate) fn first_offer<B: StagedBind>(history: &mut History, expected: &Forma
 /// queue. The decoder can fail and the binder can return arbitrary IDs.
 /// Explicit limits and headroom fund the first (possibly parked) offer.
 #[verifier::spinoff_prover]
-pub(crate) fn first_public_receive<D: MemoryDecoder>(ledger: &mut Ledger<ReceiveOptions,Queue<ItemId>>,
+pub(crate) fn first_public_receive<D: MemoryDecoder>(ledger: &mut Ledger,
     item: &[u8], decoder: &D, bind: &mut dyn Bind,
     Ghost(format): Ghost<FormatId>, Ghost(author): Ghost<Author>, Ghost(budget): Ghost<DrainBudget>)
     -> (out: Result<Received,Error>)

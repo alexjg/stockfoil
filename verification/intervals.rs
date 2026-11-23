@@ -1,7 +1,7 @@
 //! Connect the production interval search to parent-edge reachability. The AVL
 //! lookups and chain-node table must establish the explicit boundary contracts.
 use vstd::prelude::*;
-use crate::clock::{self, NodeIdx, below};
+use crate::history::clock::{self, NodeIdx, below};
 use crate::coordinates::{Entry, member};
 use crate::graph::*;
 

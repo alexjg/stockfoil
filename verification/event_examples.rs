@@ -1,7 +1,7 @@
 //! Checked consumers of the production source, translator, checkpoint and batch token.
 use vstd::prelude::*;
-use crate::{api_error::Error, batch_protocol::{Batch, Protocol}, checkpoint::Checkpoint,
-    history::History, materialization_source::Source, materialization_events::{self as events, activation}};
+use crate::{error::Error, materialize::batch::{Batch, Protocol}, materialize::checkpoint::Checkpoint,
+    history::History, materialize::source::Source, materialize::events::{self as events, activation}};
 
 verus! {
 
@@ -21,7 +21,7 @@ pub(crate) fn source_to_batch(source: &mut Source, history: &History, published:
     let batch = source.advance(history, budget)?;
     let (planned, summary) = events::translate(history, published, &batch.records, batch.reset);
     proof { events::translation_authorized(history, published, batch.records@, saved.after_members()); }
-    assert(summary.describes(crate::batch_protocol::event_views(planned@)));
+    assert(summary.describes(crate::materialize::batch::event_views(planned@)));
     let next = source.checkpoint(published).unwrap();
     let out = protocol.install(next, planned)?;
     assert forall|i: int| #![trigger out.events_view()[i]] 0 <= i < out.events_view().len() implies {
@@ -55,10 +55,10 @@ pub(crate) fn rejection_semantics(history: &History, checkpoint: &mut Checkpoint
 
 /// Concrete translator witness covering every visibility label, independent of the sequence spec.
 pub(crate) fn nonempty_visibility_and_rejection() {
-    use crate::{change_plan::Change, events::Vis, commit_hash::CommitHash};
+    use crate::{history::change_plan::Change, history::events::Vis, commit_hash::CommitHash};
     let hash = CommitHash([7; 32]);
     let mut history = History::new();
-    let mut topology = crate::topology::Topology::new();
+    let mut topology = crate::history::topology::Topology::new();
     let _node = crate::topology_examples::add(&mut topology, hash, crate::author::Author([3; 32]), &vec![]);
     history.topology = topology;
     proof { history.representation(); }

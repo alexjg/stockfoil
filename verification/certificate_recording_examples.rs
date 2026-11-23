@@ -2,15 +2,15 @@
 //! coverage or admission gate is assumed; only map/bookkeeping facts are proved.
 use vstd::prelude::*;
 use crate::{
-    attestation,
+    history::attestation,
     author::Author,
-    certificate_recording as recording,
-    clock::NodeIdx,
+    history::certificate_recording as recording,
+    history::clock::NodeIdx,
     commit_hash::CommitHash,
     history::History,
-    history_data::{FragmentRange, ItemId, Key, Signature, SignatureEvidence},
-    publication::Prepared,
-    signature_check,
+    history::data::{FragmentRange, ItemId, Key, Signature, SignatureEvidence},
+    history::publication::Prepared,
+    admission::signature_check,
 };
 use std::collections::BTreeSet;
 verus! {
@@ -68,8 +68,8 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
     requires
         root_hash != outer_hash,
         author != second_author,
-        crate::publication::depth_value(root_hash) == 0,
-        crate::publication::depth_value(outer_hash) == 1,
+        crate::history::publication::depth_value(root_hash) == 0,
+        crate::history::publication::depth_value(outer_hash) == 1,
         signature_check::accepted(author, root_hash, sig_root),
         signature_check::accepted(second_author, outer_hash, sig_outer),
 {
@@ -99,7 +99,7 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
     }
     let ghost root_ins = choose|idx: NodeIdx| history.topology.inserted(
         s0.topology, idx, root_hash, author, Seq::empty(), 10,
-        crate::publication::depth_value(root_hash) as u8)
+        crate::history::publication::depth_value(root_hash) as u8)
         && history.drafts@ == s0.drafts@.insert(idx);
     assert(root_ins@ == 0);
     assert(!history.topology.nodes_view()[root_ins@ as int].admitted);
@@ -125,7 +125,7 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
     assert(prep_outer.parents@ =~= seq![root_hash]);
     let ghost outer_ins = choose|idx: NodeIdx| history.topology.inserted(
         s1.topology, idx, outer_hash, second_author, seq![root_hash], 20,
-        crate::publication::depth_value(outer_hash) as u8)
+        crate::history::publication::depth_value(outer_hash) as u8)
         && history.drafts@ == s1.drafts@.insert(idx);
     assert(outer_ins@ == 1);
     assert(!history.topology.nodes_view()[outer_ins@ as int].admitted);
@@ -270,7 +270,7 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
         assert(history.read_state() == pre_admit.read_state());
         assert(history.graph_view() == pre_admit.graph_view());
         assert(history.topology.nodes_view().len() == pre_admit.topology.nodes_view().len());
-        assert(history.topology.nodes_view()[0] == (crate::storage::Node {
+        assert(history.topology.nodes_view()[0] == (crate::history::storage::Node {
             admitted: true, ..pre_admit.topology.nodes_view()[0] }));
         assert(history.topology.nodes_view()[1] == pre_admit.topology.nodes_view()[1]);
         assert(history.topology.owners_view() == pre_admit.topology.owners_view());
@@ -443,8 +443,8 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
         // Canonical geometry: the outer fragment sits above the root at
         // depth one, so its canonical boundary is empty.
         history.stored_depth_facts();
-        assert(history.topology.nodes_view()[0].depth == crate::publication::depth_value(root_hash) as u8);
-        assert(history.topology.nodes_view()[1].depth == crate::publication::depth_value(outer_hash) as u8);
+        assert(history.topology.nodes_view()[0].depth == crate::history::publication::depth_value(root_hash) as u8);
+        assert(history.topology.nodes_view()[1].depth == crate::history::publication::depth_value(outer_hash) as u8);
         assert(history.topology.nodes_view()[0].depth == 0);
         assert(history.topology.nodes_view()[1].depth == 1);
         assert(history.topology.nodes_view()[history.read_state().hashes[outer_hash]@ as int].depth > 0);
@@ -455,7 +455,7 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
             let nodes = history.topology.nodes_view();
             let ids = history.topology.ids_view();
             crate::storage_refinement::stored_parent_set(nodes, ids, 1);
-            let roots = crate::storage::parents(nodes[1], ids);
+            let roots = crate::history::storage::parents(nodes[1], ids);
             assert(roots =~= seq![root_idx]);
             assert(crate::storage_refinement::parent_set(roots)
                 =~= ISet::<int>::empty().insert(0int));
@@ -503,7 +503,7 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
         assert(history.read_state() == pre_admit2.read_state());
         assert(history.graph_view() == pre_admit2.graph_view());
         assert(history.topology.nodes_view().len() == pre_admit2.topology.nodes_view().len());
-        assert(history.topology.nodes_view()[1] == (crate::storage::Node {
+        assert(history.topology.nodes_view()[1] == (crate::history::storage::Node {
             admitted: true, ..pre_admit2.topology.nodes_view()[1] }));
         assert(history.topology.nodes_view()[0] == pre_admit2.topology.nodes_view()[0]);
         assert(history.topology.owners_view() == pre_admit2.topology.owners_view());
@@ -527,7 +527,7 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
         assert(level2 == 1);
         assert(crate::fragment_refinement::boundary_hashes(&history, head_idx2, level2)
             == crate::fragment_refinement::boundary_hashes(&pre_admit2, head_idx2, level2)) by {
-            assert(history.topology.nodes_view()[1] == (crate::storage::Node {
+            assert(history.topology.nodes_view()[1] == (crate::history::storage::Node {
                 admitted: true, ..pre_admit2.topology.nodes_view()[1] }));
             assert(history.topology.ids_view() == pre_admit2.topology.ids_view());
             assert(history.topology.nodes_view()[1].depth
@@ -762,7 +762,7 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
             assert(history.graph_view()[1] =~= ISet::<int>::empty().insert(0int));
             let nodes = history.topology.nodes_view();
             let ids = history.topology.ids_view();
-            let roots = crate::storage::parents(nodes[1], ids);
+            let roots = crate::history::storage::parents(nodes[1], ids);
             crate::storage_refinement::stored_parent_set(nodes, ids, 1);
             assert(crate::storage_refinement::parent_set(roots)
                 == crate::storage_refinement::graph_of(nodes, ids)[1]);

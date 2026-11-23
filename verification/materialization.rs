@@ -4,7 +4,7 @@
 //! and clock premises. History identity and cursor publication remain wrapper
 //! obligations. The batch boundary and classifier are shared code.
 use vstd::prelude::*;
-use crate::events::{self, Vis};
+use crate::history::events::{self, Vis};
 use crate::graph::*;
 use crate::authorization::*;
 

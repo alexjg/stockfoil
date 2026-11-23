@@ -1,5 +1,5 @@
 //! Compose the public cursor methods, without a history or a trusted decoder.
-use crate::{api_error::Error, export_cursor::{CursorItem, ExportCursor}};
+use crate::{error::Error, history::export_cursor::{CursorItem, ExportCursor}};
 use vstd::prelude::*;
 
 verus! {

@@ -1,12 +1,12 @@
 //! Public completion callers, including preservation, token lifetime and publication.
 use vstd::prelude::*;
-use crate::{api_error::Error, batch_protocol::Batch, checkpoint::Checkpoint, ledger::Ledger,
-    materialization_driver::Materialization, materialization_feedback::{self as feedback, Applied},
-    materialization_complete as complete, materialization_corrections as corrections};
+use crate::{error::Error, materialize::batch::Batch, materialize::checkpoint::Checkpoint, ledger::Ledger,
+    materialize::Materialization, materialize::feedback::{self as feedback, Applied},
+    materialize::complete as complete, materialize::corrections as corrections};
 
 verus! {
 
-pub(crate) fn arbitrary_completion<O, Q>(driver: &mut Materialization, ledger: &Ledger<O, Q>, batch: Batch, applied: Applied) {
+pub(crate) fn arbitrary_completion(driver: &mut Materialization, ledger: &Ledger, batch: Batch, applied: Applied) {
     let ghost before = *driver;
     let result = driver.complete(ledger, batch, applied);
     proof { driver.completion_facts(&before, ledger, &batch, &applied, result); }
@@ -18,7 +18,7 @@ pub(crate) fn arbitrary_completion<O, Q>(driver: &mut Materialization, ledger: &
             assert(driver.protocol.accepts(&next) && !driver.protocol.accepts(&batch));
             assert(driver.checkpoint == before.checkpoint && driver.last == before.last);
             assert forall|i: int| 0 <= i < next.events_view().len() implies
-                crate::materialization_events::activation(next.events_view()[i]) is None by {}
+                crate::materialize::events::activation(next.events_view()[i]) is None by {}
         },
     }
 }
@@ -35,7 +35,7 @@ pub(crate) proof fn no_rejections_no_corrections(history: &crate::history::Histo
 }
 
 /// A valid acknowledgement with no existing rejection needs neither a source nor a fresh ticket.
-pub(crate) fn acknowledge_unrejected<O, Q>(driver: &mut Materialization, ledger: &Ledger<O, Q>, batch: Batch)
+pub(crate) fn acknowledge_unrejected(driver: &mut Materialization, ledger: &Ledger, batch: Batch)
     requires old(driver).guard_valid(&ledger.history_view()), old(driver).protocol.accepts(&batch),
         old(driver).protocol.pending_value().unwrap().next.rejected_view().is_empty(),
     ensures final(driver).protocol.pending_value() is None, !final(driver).protocol.accepts(&batch),
@@ -66,7 +66,7 @@ pub(crate) fn acknowledge_unrejected<O, Q>(driver: &mut Materialization, ledger:
             no_rejections_no_corrections(&ledger.history_view(), &snapshot, pending.active@, pending.corrected@);
             assert(false);
         }
-        let (after, emitted, snapshot) = choose|after: feedback::Pending, emitted: Seq<crate::batch_protocol::EventView<u64>>, snapshot: Checkpoint|
+        let (after, emitted, snapshot) = choose|after: feedback::Pending, emitted: Seq<crate::materialize::batch::EventView<u64>>, snapshot: Checkpoint|
             complete::round(&pending, &before.checkpoint, before.source, &ledger.history_view(), &applied,
                 before.supports_visibility_changes, &after, emitted, &snapshot)
                 && match result->Ok_0 {
@@ -81,7 +81,7 @@ pub(crate) fn acknowledge_unrejected<O, Q>(driver: &mut Materialization, ledger:
     }
 }
 
-pub(crate) fn invalid_feedback_retains_token<O, Q>(driver: &mut Materialization, ledger: &Ledger<O, Q>, batch: Batch, applied: Applied)
+pub(crate) fn invalid_feedback_retains_token(driver: &mut Materialization, ledger: &Ledger, batch: Batch, applied: Applied)
     requires old(driver).guard_valid(&ledger.history_view()), old(driver).protocol.accepts(&batch),
         !feedback::valid_rejections(old(driver).protocol.pending_value().unwrap().delivered@, &applied),
 {
@@ -94,7 +94,7 @@ pub(crate) fn invalid_feedback_retains_token<O, Q>(driver: &mut Materialization,
     assert(driver.protocol.accepts(&retry));
 }
 
-pub(crate) fn poisoned_precedes_feedback<O, Q>(driver: &mut Materialization, ledger: &Ledger<O, Q>, batch: Batch, applied: Applied)
+pub(crate) fn poisoned_precedes_feedback(driver: &mut Materialization, ledger: &Ledger, batch: Batch, applied: Applied)
     requires old(driver).poisoned,
 {
     let ghost before = *driver;
@@ -103,7 +103,7 @@ pub(crate) fn poisoned_precedes_feedback<O, Q>(driver: &mut Materialization, led
     assert(result is Err && result->Err_0 is Poisoned && *driver == before);
 }
 
-pub(crate) fn repeated_feedback_does_not_recount<O, Q>(driver: &mut Materialization, ledger: &Ledger<O, Q>,
+pub(crate) fn repeated_feedback_does_not_recount(driver: &mut Materialization, ledger: &Ledger,
     batch: Batch, first: Applied, again: Applied)
     requires again.rejected@ == first.rejected@,
 {
@@ -113,7 +113,7 @@ pub(crate) fn repeated_feedback_does_not_recount<O, Q>(driver: &mut Materializat
     if let Ok(Some(next)) = first_result {
         let ghost waiting = *driver;
         proof {
-            let (pending, emitted, snapshot) = choose|pending: feedback::Pending, emitted: Seq<crate::batch_protocol::EventView<u64>>, snapshot: Checkpoint|
+            let (pending, emitted, snapshot) = choose|pending: feedback::Pending, emitted: Seq<crate::materialize::batch::EventView<u64>>, snapshot: Checkpoint|
                 complete::round(&before.protocol.pending_value().unwrap(), &before.checkpoint, before.source,
                     &ledger.history_view(), &first, before.supports_visibility_changes, &pending, emitted, &snapshot)
                     && waiting.protocol.pending_value() == Some(pending);
@@ -125,7 +125,7 @@ pub(crate) fn repeated_feedback_does_not_recount<O, Q>(driver: &mut Materializat
         proof {
             driver.completion_facts(&waiting, ledger, &next, &again, second_result);
             if second_result is Ok {
-                let (pending, emitted, snapshot) = choose|pending: feedback::Pending, emitted: Seq<crate::batch_protocol::EventView<u64>>, snapshot: Checkpoint|
+                let (pending, emitted, snapshot) = choose|pending: feedback::Pending, emitted: Seq<crate::materialize::batch::EventView<u64>>, snapshot: Checkpoint|
                     complete::round(&waiting.protocol.pending_value().unwrap(), &waiting.checkpoint, waiting.source,
                         &ledger.history_view(), &again, waiting.supports_visibility_changes, &pending, emitted, &snapshot)
                         && match second_result->Ok_0 {

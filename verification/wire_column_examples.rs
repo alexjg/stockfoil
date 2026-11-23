@@ -1,7 +1,7 @@
 //! Actual Stockfoil column consumers relative to the approved Hexane contracts.
 //! Positive and error witnesses exercise the checked guard/expansion bodies.
 use vstd::prelude::*;
-use crate::{hexane_model::*,wire_column_model as cm,wire_columns,api_error::Error};
+use crate::{trusted::hexane_model::*,wire::column_model as cm,wire::columns as wire_columns,error::Error};
 verus! {
 broadcast use {vstd::seq::group_seq_lemmas,vstd::seq_lib::group_seq_properties};
 proof fn small_unsigned(bytes: Seq<u8>,value: u8)

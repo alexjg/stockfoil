@@ -1,9 +1,9 @@
 //! A grounded retained history cannot stall when the manifest contains all
 //! retained certificates. This does not assume unique certificate objects:
 //! even an extra occurrence of an already grounded artifact is ready.
-use crate::{clock::NodeIdx, commit_hash::CommitHash, export_item::{self, ExportItem}, history::History,
-    history_data::{Certificate, ItemId}, member_shape::ParentRef, replay_export, replay_invariant,
-    replay_schedule::{self, Artifact}};
+use crate::{history::clock::NodeIdx, commit_hash::CommitHash, history::export_item::{self, ExportItem}, history::History,
+    history::data::{Certificate, ItemId}, meta::ParentRef, history::replay_export, replay_invariant,
+    history::replay_schedule::{self, Artifact}};
 use std::sync::Arc;
 use vstd::prelude::*;
 
@@ -11,11 +11,11 @@ verus! {
 
 #[verifier::spinoff_prover]
 proof fn manifest_need_is_prerequisite(history: &History, cert: &Certificate, item: &ExportItem, h: CommitHash)
-    requires history.topology.valid(), crate::certificate_recording::certificate_known(history,cert.id),
+    requires history.topology.valid(), crate::history::certificate_recording::certificate_known(history,cert.id),
         export_item::reconstructed(history,cert,item), replay_export::needs(item).contains(h),
     ensures history.known(h), replay_invariant::prerequisites(history,cert.id).contains(history.read_state().hashes[h]@ as int),
 {
-    let members = choose|members:Seq<NodeIdx>| crate::export_members::canonical_members(history,cert.id,members)
+    let members = choose|members:Seq<NodeIdx>| crate::history::export_members::canonical_members(history,cert.id,members)
         && export_item::item_matches_members(history,cert,members,item);
     if let ItemId::Fragment(r) = &cert.id {
         if r.boundary@.contains(h) {
@@ -25,8 +25,8 @@ proof fn manifest_need_is_prerequisite(history: &History, cert: &Certificate, it
         }
     }
     let shapes = item.meta.members@;
-    assert(crate::received_dependencies::external_refs(shapes).contains(h));
-    crate::received_dependencies::external_membership(shapes,h);
+    assert(crate::history::received_dependencies::external_refs(shapes).contains(h));
+    crate::history::received_dependencies::external_membership(shapes,h);
     let (i,j) = choose|i:int,j:int| 0 <= i < shapes.len() && 0 <= j < shapes[i].parents.len()
         && shapes[i].parents[j] == ParentRef::External(h);
     let node = members[i];

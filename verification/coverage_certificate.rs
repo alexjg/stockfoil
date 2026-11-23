@@ -1,10 +1,10 @@
 //! Refinement of actual greedy retention to descendant representatives and a
 //! same-signer antichain. No collective minimum-cardinality claim is made.
 use vstd::prelude::*;
-use crate::{coverage_bits::bit_set,coverage_index::Coverage,
-    coverage_run::{self as run,Row},coverage_semantics as meaning,
+use crate::{admission::coverage_bits::bit_set,admission::coverage_index::Coverage,
+    admission::coverage_run::{self as run,Row},coverage_semantics as meaning,
     coverage_refinement::{self as graph_model,member_graph},graph,
-    member_shape::{MemberShape,links_valid}};
+    meta::{MemberShape,links_valid}};
 verus! {
 /// Row `b` supplies at least the same same-signer coverage as row `a`.
 pub(crate) open spec fn dominates(members: Seq<MemberShape>,rows: Seq<Row>,a: int,b: int) -> bool {
@@ -144,7 +144,7 @@ pub(crate) proof fn inherited_source(state: &Coverage,members: Seq<MemberShape>,
     let j=choose|j: int| 0 <= j < rows.len() && rows[j].0/64 == pass && rows[j].0%64 == bit && graph::reaches(g,c,rows[j].1 as int);
     graph::reaches_order(g,c,rows[j].1 as int);
     assert(run::past(rows[j],pass,n+1));assert(j < state.next_row);
-    crate::coverage_index::same_group_bit(rows[j].0,author);
+    crate::admission::coverage_index::same_group_bit(rows[j].0,author);
     graph::unfold_reaches(g,n,n);graph::unfold_reaches(g,n,c);graph::transitive(g,n,c,rows[j].1 as int);
 }
 #[verifier::spinoff_prover]
@@ -163,7 +163,7 @@ pub(crate) proof fn inherited_representative(state: &Coverage,members: Seq<Membe
     let k=choose|k: int| 0 <= k < state.next_row && state.needed@.contains(rows[k].2) && dominates(members,rows,j,k);
     graph::transitive(g,n,rows[j].1 as int,rows[k].1 as int);
 }
-pub(crate) proof fn initialized(state: &Coverage,members: Seq<MemberShape>,evidence: Seq<crate::signature_rows::Evidence>)
+pub(crate) proof fn initialized(state: &Coverage,members: Seq<MemberShape>,evidence: Seq<crate::admission::signature_rows::Evidence>)
     requires state.initialized(members,evidence),
         forall|r: int| #![trigger evidence[r]] 0 <= r < evidence.len() ==> evidence[r].member < members.len(),
     ensures state.certificate(members),
@@ -253,7 +253,7 @@ pub(crate) proof fn visit_success(before: &Coverage,after: &Coverage,members: Se
             } else {
                 assert(run::seeded(rows,start,end,bit));selected_bit(rows,start,end,incoming,bit);
                 let k=choose|k: int| start <= k < end && rows[k].0%64 == bit && kept.contains(rows[k].2);
-                crate::coverage_index::same_group_bit(rows[k].0,author);
+                crate::admission::coverage_index::same_group_bit(rows[k].0,author);
                 assert(rows[k].1 == n);assert(dominates(members,rows,i,k));concat_member(before.needed@,kept,rows[k].2);assert(after.needed@.contains(rows[k].2));
                 assert(has_rep(members,rows,after.needed@,end,i));
             }
@@ -279,26 +279,26 @@ pub(crate) proof fn advance_pass(before: &Coverage,after: &Coverage,members: Seq
     ensures after.certificate(members),
 {}
 
-pub(crate) open spec fn retained_covers(members: Seq<MemberShape>,evidence: Seq<crate::signature_rows::Evidence>,needed: Seq<usize>,n: int) -> bool {
+pub(crate) open spec fn retained_covers(members: Seq<MemberShape>,evidence: Seq<crate::admission::signature_rows::Evidence>,needed: Seq<usize>,n: int) -> bool {
     exists|r: usize| needed.contains(r) && r < evidence.len() && evidence[r as int].author == members[n].author
         && graph::reaches(member_graph(members),n,evidence[r as int].member as int)
 }
-pub(crate) proof fn retained_fact(members: Seq<MemberShape>,evidence: Seq<crate::signature_rows::Evidence>,needed: Seq<usize>,n: int)
+pub(crate) proof fn retained_fact(members: Seq<MemberShape>,evidence: Seq<crate::admission::signature_rows::Evidence>,needed: Seq<usize>,n: int)
     requires 0 <= n < members.len(),retained_covers(members,evidence,needed,n),
     ensures exists|r: usize| needed.contains(r) && r < evidence.len() && evidence[r as int].author == members[n].author
         && graph::reaches(member_graph(members),n,evidence[r as int].member as int),
 {}
-pub(crate) open spec fn all_retained(members: Seq<MemberShape>,evidence: Seq<crate::signature_rows::Evidence>,needed: Seq<usize>) -> bool {
+pub(crate) open spec fn all_retained(members: Seq<MemberShape>,evidence: Seq<crate::admission::signature_rows::Evidence>,needed: Seq<usize>) -> bool {
     forall|n: int| 0 <= n < members.len() ==> retained_covers(members,evidence,needed,n)
 }
-pub(crate) open spec fn minimal(members: Seq<MemberShape>,evidence: Seq<crate::signature_rows::Evidence>,needed: Seq<usize>) -> bool {
+pub(crate) open spec fn minimal(members: Seq<MemberShape>,evidence: Seq<crate::admission::signature_rows::Evidence>,needed: Seq<usize>) -> bool {
     forall|r: usize,s: usize| r < evidence.len() && s < evidence.len() && r != s && needed.contains(r) && needed.contains(s)
         && evidence[r as int].author == evidence[s as int].author ==>
         !graph::reaches(member_graph(members),evidence[r as int].member as int,evidence[s as int].member as int)
 }
 #[verifier::spinoff_prover]
 #[verifier::rlimit(30)]
-pub(crate) proof fn retained_refinement(state: &Coverage,members: Seq<MemberShape>,evidence: Seq<crate::signature_rows::Evidence>,n: int)
+pub(crate) proof fn retained_refinement(state: &Coverage,members: Seq<MemberShape>,evidence: Seq<crate::admission::signature_rows::Evidence>,n: int)
     requires state.certificate(members),state.index.matches(members,evidence),state.next_row == state.index.rows.len(),0 <= n < members.len(),
     ensures retained_covers(members,evidence,state.needed@,n) == meaning::evidence_covers(members,evidence,n),
 {
@@ -309,7 +309,7 @@ pub(crate) proof fn retained_refinement(state: &Coverage,members: Seq<MemberShap
         let j=choose|j: int| 0 <= j < rows.len() && rows[j].0/64 == pass && rows[j].0%64 == bit && graph::reaches(g,n,rows[j].1 as int);
         assert(has_rep(members,rows,needed,rows.len() as int,j));
         let k=choose|k: int| 0 <= k < rows.len() && needed.contains(rows[k].2) && dominates(members,rows,j,k);
-        crate::coverage_index::same_group_bit(rows[j].0,owner);
+        crate::admission::coverage_index::same_group_bit(rows[j].0,owner);
         graph::transitive(g,n,rows[j].1 as int,rows[k].1 as int);
         let r=rows[k].2;assert(evidence[r as int].author == members[n].author);
         assert(evidence[r as int].member == rows[k].1);
@@ -323,7 +323,7 @@ pub(crate) proof fn retained_refinement(state: &Coverage,members: Seq<MemberShap
 }
 #[verifier::spinoff_prover]
 #[verifier::rlimit(30)]
-pub(crate) proof fn original_minimality(state: &Coverage,members: Seq<MemberShape>,evidence: Seq<crate::signature_rows::Evidence>)
+pub(crate) proof fn original_minimality(state: &Coverage,members: Seq<MemberShape>,evidence: Seq<crate::admission::signature_rows::Evidence>)
     requires state.certificate(members),state.index.matches(members,evidence),
     ensures minimal(members,evidence,state.needed@),
 {
@@ -340,7 +340,7 @@ pub(crate) proof fn original_minimality(state: &Coverage,members: Seq<MemberShap
         assert(!dominates(members,rows,i,j));
     }
 }
-pub(crate) proof fn completed(state: &Coverage,members: Seq<MemberShape>,evidence: Seq<crate::signature_rows::Evidence>)
+pub(crate) proof fn completed(state: &Coverage,members: Seq<MemberShape>,evidence: Seq<crate::admission::signature_rows::Evidence>)
     requires state.certificate(members),state.index.matches(members,evidence),
         state.pass == (state.index.authors.len()+63)/64,state.next_row == state.index.rows.len(),
     ensures all_retained(members,evidence,state.needed@),minimal(members,evidence,state.needed@),

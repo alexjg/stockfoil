@@ -1,8 +1,8 @@
 //! Nonempty consumers of the actual head-resolution and permission compiler.
 use vstd::prelude::*;
-use crate::{author::Author, commit_hash::CommitHash, topology::Topology, topology_examples::add,
-    write_permission::WritePermission, write_permissions::WritePermissions, permissions::capture_clocks, permission_refinement::resolved,
-    clock::below, graph, storage_refinement::parent_set};
+use crate::{author::Author, commit_hash::CommitHash, history::topology::Topology, topology_examples::add,
+    write_permission::WritePermission, write_permissions::WritePermissions, history::permissions::capture_clocks, permission_refinement::resolved,
+    history::clock::below, graph, storage_refinement::parent_set};
 
 verus! {
 
@@ -49,7 +49,7 @@ pub fn actual_permission_capture() {
     let frontier = vec![h1, unknown, h1];
     assert(resolved(t.hashes(), frontier@) =~= ISet::empty().insert(1int));
     let mut permissions = WritePermissions::new();
-    proof { crate::stdlib::author_key_model(); }
+    proof { crate::trusted::stdlib::author_key_model(); }
     permissions.insert(alice, WritePermission::Bounded(frontier));
     let first_heads = vec![h0];
     let ghost first = first_heads@.map(|i: int, h: CommitHash| t.hashes()[h]);

@@ -1,7 +1,7 @@
 //! Consumers exercise the actual public difference and standard iterator methods.
 use vstd::prelude::*;
-use crate::{history::{History, Ancestry}, commits::Commits, commit_hash::CommitHash,
-    api_error::Error, write_permissions::WritePermissions};
+use crate::{history::{History, Ancestry}, history::commits::Commits, commit_hash::CommitHash,
+    error::Error, write_permissions::WritePermissions};
 use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
@@ -69,7 +69,7 @@ pub fn both_wrong_history_guards(history: &History, unrelated: &History)
 pub fn nonempty_public_difference() {
     let hash = CommitHash([7; 32]);
     let mut history = History::new();
-    let mut topology = crate::topology::Topology::new();
+    let mut topology = crate::history::topology::Topology::new();
     let root = crate::topology_examples::add(&mut topology, hash, crate::author::Author([1; 32]), &vec![]);
     history.topology = topology;
     proof { history.representation(); assert(history.known(hash)); }

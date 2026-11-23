@@ -1,7 +1,7 @@
 //! Transfer of checked running coverage facts to emitted ID permutations.
 //! Primitive sorting is std trust; all graph/ID/author/selection facts are checked.
 use vstd::prelude::*;
-use crate::{coverage_certificate as cert,coverage_index::{Coverage,CoverageIndex},member_shape::MemberShape,signature_rows::Evidence};
+use crate::{coverage_certificate as cert,admission::coverage_index::{Coverage,CoverageIndex},meta::MemberShape,admission::signature_rows::Evidence};
 verus! {
 pub(crate) open spec fn emitted(members: Seq<MemberShape>,evidence: Seq<Evidence>,rows: Seq<usize>) -> bool {
     &&& rows.no_duplicates()
@@ -65,58 +65,58 @@ pub(crate) proof fn author_count_bound(index: &CoverageIndex,members: Seq<Member
     requires index.matches(members,evidence),
     ensures index.authors.len() <= members.len(),
 {
-    let keys=index.authors@.map(|i: int,a: crate::author::Author| crate::coverage_index::key(a));
+    let keys=index.authors@.map(|i: int,a: crate::author::Author| crate::admission::coverage_index::key(a));
     assert(keys.no_duplicates()) by {
         assert forall|a: int,b: int| 0 <= a < b < keys.len() implies keys[a] != keys[b] by { assert(index.authors@[a] != index.authors@[b]); }
     }
-    keys.unique_seq_to_set();set_count_bound(crate::coverage_index::member_authors(members));
+    keys.unique_seq_to_set();set_count_bound(crate::admission::coverage_index::member_authors(members));
 }
 pub(crate) proof fn finished(state: &Coverage,members: Seq<MemberShape>)
     requires state.coherent(members),state.pass == (state.index.authors.len()+63)/64,
     ensures state.next_row == state.index.rows.len(),
 {
-    assert forall|j: int| 0 <= j < state.index.rows.len() implies crate::coverage_run::past(state.index.rows@[j],state.pass as int,state.remaining as int) by {
+    assert forall|j: int| 0 <= j < state.index.rows.len() implies crate::admission::coverage_run::past(state.index.rows@[j],state.pass as int,state.remaining as int) by {
         assert(state.index.rows@[j].0 < state.index.authors.len());
         assert(state.index.rows@[j].0/64 < (state.index.authors.len()+63)/64);
     }
-    if state.next_row < state.index.rows.len() { assert(!crate::coverage_run::past(state.index.rows@[state.next_row as int],state.pass as int,state.remaining as int)); }
+    if state.next_row < state.index.rows.len() { assert(!crate::admission::coverage_run::past(state.index.rows@[state.next_row as int],state.pass as int,state.remaining as int)); }
 }
 
 /// The original target association stays explicit: no hash injectivity or
 /// key-holder action is inferred from equality of emitted commit hashes.
-pub(crate) open spec fn emitted_signature(members: Seq<MemberShape>,hashes: Seq<crate::commit_hash::CommitHash>,evidence: Seq<Evidence>,rows: Seq<usize>,selected: Seq<crate::history_data::SignatureEvidence>,n: int) -> bool {
+pub(crate) open spec fn emitted_signature(members: Seq<MemberShape>,hashes: Seq<crate::commit_hash::CommitHash>,evidence: Seq<Evidence>,rows: Seq<usize>,selected: Seq<crate::history::data::SignatureEvidence>,n: int) -> bool {
     exists|i: int| 0 <= i < rows.len() && i < selected.len() && rows[i] < evidence.len()
         && evidence[rows[i] as int].member < hashes.len()
         && selected[i].author == members[n].author
         && selected[i].commit == hashes[evidence[rows[i] as int].member as int]
-        && crate::signature_check::accepted(selected[i].author,selected[i].commit,selected[i].signature)
+        && crate::admission::signature_check::accepted(selected[i].author,selected[i].commit,selected[i].signature)
         && crate::graph::reaches(crate::coverage_refinement::member_graph(members),n,evidence[rows[i] as int].member as int)
 }
-pub(crate) proof fn emitted_signature_fact(members: Seq<MemberShape>,hashes: Seq<crate::commit_hash::CommitHash>,evidence: Seq<Evidence>,rows: Seq<usize>,selected: Seq<crate::history_data::SignatureEvidence>,n: int)
+pub(crate) proof fn emitted_signature_fact(members: Seq<MemberShape>,hashes: Seq<crate::commit_hash::CommitHash>,evidence: Seq<Evidence>,rows: Seq<usize>,selected: Seq<crate::history::data::SignatureEvidence>,n: int)
     requires 0 <= n < members.len(),emitted_signature(members,hashes,evidence,rows,selected,n),
     ensures exists|i: int| 0 <= i < rows.len() && i < selected.len() && rows[i] < evidence.len()
         && evidence[rows[i] as int].member < hashes.len() && selected[i].author == members[n].author
         && selected[i].commit == hashes[evidence[rows[i] as int].member as int]
-        && crate::signature_check::accepted(selected[i].author,selected[i].commit,selected[i].signature)
+        && crate::admission::signature_check::accepted(selected[i].author,selected[i].commit,selected[i].signature)
         && crate::graph::reaches(crate::coverage_refinement::member_graph(members),n,evidence[rows[i] as int].member as int),
 {}
-pub(crate) proof fn projection_accepted(members: Seq<MemberShape>,hashes: Seq<crate::commit_hash::CommitHash>,evidence: Seq<Evidence>,rows: Seq<usize>,selected: Seq<crate::history_data::SignatureEvidence>)
+pub(crate) proof fn projection_accepted(members: Seq<MemberShape>,hashes: Seq<crate::commit_hash::CommitHash>,evidence: Seq<Evidence>,rows: Seq<usize>,selected: Seq<crate::history::data::SignatureEvidence>)
     requires emitted(members,evidence,rows),hashes.len() == members.len(),
-        crate::signature_rows::rows_accepted(hashes,evidence,0,evidence.len() as int),
-        selected == crate::coverage_output::projection(hashes,evidence,rows),
-    ensures forall|i: int| 0 <= i < selected.len() ==> crate::signature_check::accepted(selected[i].author,selected[i].commit,selected[i].signature),
+        crate::admission::signature_rows::rows_accepted(hashes,evidence,0,evidence.len() as int),
+        selected == crate::admission::coverage_output::projection(hashes,evidence,rows),
+    ensures forall|i: int| 0 <= i < selected.len() ==> crate::admission::signature_check::accepted(selected[i].author,selected[i].commit,selected[i].signature),
         forall|n: int| 0 <= n < members.len() ==> emitted_signature(members,hashes,evidence,rows,selected,n),
 {
-    assert forall|i: int| 0 <= i < selected.len() implies crate::signature_check::accepted(selected[i].author,selected[i].commit,selected[i].signature) by {
+    assert forall|i: int| 0 <= i < selected.len() implies crate::admission::signature_check::accepted(selected[i].author,selected[i].commit,selected[i].signature) by {
         let r=rows[i];assert(rows.contains(r));assert(r < evidence.len());
-        assert(crate::signature_rows::row_accepted(hashes,evidence[r as int]));
+        assert(crate::admission::signature_rows::row_accepted(hashes,evidence[r as int]));
     }
     assert forall|n: int| 0 <= n < members.len() implies emitted_signature(members,hashes,evidence,rows,selected,n) by {
         assert(cert::retained_covers(members,evidence,rows,n));
         let r=choose|r: usize| rows.contains(r) && r < evidence.len() && evidence[r as int].author == members[n].author
             && crate::graph::reaches(crate::coverage_refinement::member_graph(members),n,evidence[r as int].member as int);
         let i=choose|i: int| 0 <= i < rows.len() && rows[i] == r;
-        assert(crate::signature_rows::row_accepted(hashes,evidence[r as int]));
+        assert(crate::admission::signature_rows::row_accepted(hashes,evidence[r as int]));
         assert(selected[i].author == members[n].author);
     }
 }

@@ -2,14 +2,14 @@
 //! not just the compact inventory. This proof layer does not model whether
 //! a host still has canonical payload bytes for the stored handles.
 use crate::{
-    attestation::{evidence_accepted, evidence_targets},
-    certificate_recording::{certificate_known, key_of},
-    clock::NodeIdx,
+    history::attestation::{evidence_accepted, evidence_targets},
+    history::certificate_recording::{certificate_known, key_of},
+    history::clock::NodeIdx,
     graph,
     history::History,
-    history_data::{Certificate, ItemId},
+    history::data::{Certificate, ItemId},
     received_placement_refinement as placement,
-    signature_check::accepted,
+    admission::signature_check::accepted,
     storage_refinement::parent_set,
 };
 use std::sync::Arc;
@@ -390,7 +390,7 @@ pub(crate) proof fn recording_preserves_replay(before: &History, after: &History
             deps_outside_pending(after,cert.id,pending,n);
             assert(before.marked().contains(n));
             assert(before.topology.nodes_view()[n].admitted);
-            let k = choose|k:crate::history_data::Key| before.inventory_view().contains_key(k)
+            let k = choose|k:crate::history::data::Key| before.inventory_view().contains_key(k)
                 && before.certificate_member(before.inventory_view()[k].id,n);
             let previous = before.inventory_view()[k];
             assert(before.replay_certificates().contains(previous));
@@ -410,12 +410,12 @@ pub(crate) proof fn recording_preserves_replay(before: &History, after: &History
 /// Bridge the checked recorder's precise change to the induction step.
 #[verifier::spinoff_prover]
 pub(crate) proof fn finish_recording(before: &History, after: &History, id: ItemId,
-    pending: Seq<NodeIdx>, evidence: Seq<crate::history_data::SignatureEvidence>, inserted: Option<Arc<Certificate>>)
-    requires before.replay_grounded(), crate::certificate_recording::recording_ready(before,id,pending,evidence),
+    pending: Seq<NodeIdx>, evidence: Seq<crate::history::data::SignatureEvidence>, inserted: Option<Arc<Certificate>>)
+    requires before.replay_grounded(), crate::history::certificate_recording::recording_ready(before,id,pending,evidence),
         flag_frame(before,after), after.marked() == before.marked(), after.attested_core(),
         match inserted {
             None => after.replay_certificates() == before.replay_certificates(),
-            Some(cert) => crate::received_publish::same_item(cert.id,id) && after.inventory_view().contains_key(key_of(id))
+            Some(cert) => crate::history::received_publish::same_item(cert.id,id) && after.inventory_view().contains_key(key_of(id))
                 && after.inventory_view()[key_of(id)] == cert
                 && after.replay_certificates() == before.replay_certificates().insert(cert),
         },

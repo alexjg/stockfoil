@@ -2,11 +2,11 @@
 //! concern admitted hashes of an exact verified input, not durable host
 //! storage and not an inference of matching histories from hash equality.
 use crate::{
-    admission_session::Receipt, admission_value::Admission, history::History,
-    history_data::ItemId, queue::{Entry,Queue,preserves_origins,same_operation},
-    received_publish::publication_receipt,
+    admission::session::Receipt, admission::Admission, history::History,
+    history::data::ItemId, queue::{Entry,Queue,preserves_origins,same_operation},
+    history::received_publish::publication_receipt,
 };
-use crate::received_publish::same_item;
+use crate::history::received_publish::same_item;
 use vstd::prelude::*;
 
 verus! {

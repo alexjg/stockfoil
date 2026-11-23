@@ -1,7 +1,7 @@
 //! Arithmetic/data composition for the real receive coordinator; not a trusted
 //! readiness/publication or successful-host premise.
 use vstd::prelude::*;
-use crate::{bundle_meta::{BundleMeta,Limits},member_shape::{self,MemberShape},coverage_run,verifier_stream::Verifier};
+use crate::{meta::{BundleMeta,Limits},meta::{self as member_shape,MemberShape},admission::coverage_run,admission::verifier_stream::Verifier};
 verus! {
 pub(crate) open spec fn resource_limits(limits: Limits) -> bool {
     &&& u32::MAX as int+10 <= usize::MAX || limits.max_header_bytes <= usize::MAX-10

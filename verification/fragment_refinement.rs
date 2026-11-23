@@ -3,7 +3,7 @@
 //! History, not trusted History verdicts.
 use vstd::prelude::*;
 use crate::{
-    history::History, clock::NodeIdx, storage, placement_refinement as walk,
+    history::History, history::clock::NodeIdx, history::storage, placement_refinement as walk,
     received_placement_refinement as received, storage_refinement::parent_set, graph, commit_hash::CommitHash,
 };
 verus! {

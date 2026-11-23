@@ -1,7 +1,7 @@
 //! Checked header/graph semantics for the actual pre-evidence producer.
 use vstd::prelude::*;
-use crate::{bundle_meta::{BundleMeta,Limits},commit_hash::CommitHash,history_data::ItemId,
-    member_shape::{self,MemberShape,ParentRef},publication::depth_value,graph,coverage_refinement::{self as model,member_graph}};
+use crate::{meta::{BundleMeta,Limits},commit_hash::CommitHash,history::data::ItemId,
+    meta::{self as member_shape,MemberShape,ParentRef},history::publication::depth_value,graph,coverage_refinement::{self as model,member_graph}};
 verus! {
 pub(crate) open spec fn head(id: ItemId) -> CommitHash {
     match id {ItemId::Commit(h) => h,ItemId::Fragment(range) => range.head}
@@ -9,15 +9,15 @@ pub(crate) open spec fn head(id: ItemId) -> CommitHash {
 pub(crate) open spec fn targets(meta: BundleMeta) -> bool {
     forall|r: int| #![trigger meta.evidence@[r]] 0 <= r < meta.evidence.len() ==> meta.evidence@[r].member < meta.members.len()
 }
-pub(crate) open spec fn prefix_error(meta: BundleMeta,limits: Limits) -> Option<crate::api_error::Error> {
-    if meta.members.len() > limits.max_members {Some(crate::api_error::Error::Limit("members"))}
-    else if meta.evidence.len() > limits.max_signatures {Some(crate::api_error::Error::Limit("signatures"))}
+pub(crate) open spec fn prefix_error(meta: BundleMeta,limits: Limits) -> Option<crate::error::Error> {
+    if meta.members.len() > limits.max_members {Some(crate::error::Error::Limit("members"))}
+    else if meta.evidence.len() > limits.max_signatures {Some(crate::error::Error::Limit("signatures"))}
     else {match meta.id {
-        ItemId::Commit(_) => if meta.members.len() != 1 {Some(crate::api_error::Error::InvalidItem("a commit has exactly one member"))} else {None},
+        ItemId::Commit(_) => if meta.members.len() != 1 {Some(crate::error::Error::InvalidItem("a commit has exactly one member"))} else {None},
         ItemId::Fragment(range) => {
-            if meta.members.len() == 0 || depth_value(range.head) == 0 {Some(crate::api_error::Error::InvalidItem("a fragment head must have nonzero depth"))}
-            else if range.boundary.len() > limits.max_boundaries {Some(crate::api_error::Error::Limit("boundaries"))}
-            else if exists|h: CommitHash| range.boundary@.contains(h) && depth_value(h) < depth_value(range.head) {Some(crate::api_error::Error::InvalidItem("boundary shallower than head"))}
+            if meta.members.len() == 0 || depth_value(range.head) == 0 {Some(crate::error::Error::InvalidItem("a fragment head must have nonzero depth"))}
+            else if range.boundary.len() > limits.max_boundaries {Some(crate::error::Error::Limit("boundaries"))}
+            else if exists|h: CommitHash| range.boundary@.contains(h) && depth_value(h) < depth_value(range.head) {Some(crate::error::Error::InvalidItem("boundary shallower than head"))}
             else {None}
         },
     }}
@@ -51,9 +51,9 @@ pub(crate) proof fn seed_covered(members: Seq<MemberShape>,head: int,n: int)
     requires 0 <= head < members.len(),0 <= n < members.len(),
     ensures model::covered(member_graph(members),seeds(members,head),n,0) == graph::reaches(member_graph(members),n,head),
 {
-    assert(1u64 & (1u64 << 0u64) != 0) by(bit_vector);assert(crate::coverage_bits::bit_set(1u64,0));crate::coverage_bits::zero_bit(0);
+    assert(1u64 & (1u64 << 0u64) != 0) by(bit_vector);assert(crate::admission::coverage_bits::bit_set(1u64,0));crate::admission::coverage_bits::zero_bit(0);
     if model::covered(member_graph(members),seeds(members,head),n,0) {
-        let t=choose|t: int| 0 <= t < members.len() && crate::coverage_bits::bit_set(seeds(members,head)[t],0) && graph::reaches(member_graph(members),n,t);
+        let t=choose|t: int| 0 <= t < members.len() && crate::admission::coverage_bits::bit_set(seeds(members,head)[t],0) && graph::reaches(member_graph(members),n,t);
         assert(t == head);
     }
 }

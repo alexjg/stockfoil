@@ -1,19 +1,19 @@
 //! Repeated actual public plan/complete calls, stopping at the saved capture.
 use vstd::prelude::*;
-use crate::{batch_protocol::{Batch,EventView}, checkpoint::Checkpoint, commit_hash::CommitHash,
+use crate::{materialize::batch::{Batch,EventView}, materialize::checkpoint::Checkpoint, commit_hash::CommitHash,
     history::History, history_equivalence as eq, ledger::Ledger,
-    materialization_driver::Materialization, materialization_invariants::staged,
-    materialization_events as events, replay_plan::{self,observations,same_counts,payload_bound},
+    materialize::Materialization, materialize::invariants::staged,
+    materialize::events as events, replay_plan::{self,observations,same_counts,payload_bound},
     replay_examples, replay_feedback};
 
 verus! {
 
 /// Mathematical envelope, connected below to each actual issued Change record.
-pub(crate) open spec fn records_for(history: &History,hashes: Seq<CommitHash>,delivered: Set<CommitHash>,before: Set<CommitHash>,after: Set<CommitHash>) -> Seq<crate::change_plan::Change> {
-    hashes.map(|i: int,h: CommitHash| crate::change_plan::Change {hash:h,payload:eq::payload(history,h),newly_delivered:!delivered.contains(h),
+pub(crate) open spec fn records_for(history: &History,hashes: Seq<CommitHash>,delivered: Set<CommitHash>,before: Set<CommitHash>,after: Set<CommitHash>) -> Seq<crate::history::change_plan::Change> {
+    hashes.map(|i: int,h: CommitHash| crate::history::change_plan::Change {hash:h,payload:eq::payload(history,h),newly_delivered:!delivered.contains(h),
         visibility:match (before.contains(h),after.contains(h)) {
-            (true,true) => crate::events::Vis::Both,(true,false) => crate::events::Vis::Before,
-            (false,true) => crate::events::Vis::After,(false,false) => crate::events::Vis::Neither,
+            (true,true) => crate::history::events::Vis::Both,(true,false) => crate::history::events::Vis::Before,
+            (false,true) => crate::history::events::Vis::After,(false,false) => crate::history::events::Vis::Neither,
         }})
 }
 pub(crate) open spec fn expected(history: &History,checkpoint: &Checkpoint,hashes: Seq<CommitHash>,delivered: Set<CommitHash>,before: Set<CommitHash>,after: Set<CommitHash>) -> Seq<EventView<u64>> {
@@ -24,15 +24,15 @@ pub(crate) open spec fn saved_events(history: &History,checkpoint: &Checkpoint,h
         history.authorized_from(checkpoint.cursor_view().target_view().heads_view(),&checkpoint.cursor_view().target_view().permissions_view()),
         history.authorized_from(checkpoint.progress_view().unwrap().target.heads_view(),&checkpoint.progress_view().unwrap().target.permissions_view()))
 }
-proof fn realized_records(history: &History,records: Seq<crate::change_plan::Change>,delivered: Set<CommitHash>,before: Set<CommitHash>,after: Set<CommitHash>)
-    requires forall|i: int| 0 <= i < records.len() ==> crate::change_plan::mapped(history,records[i],delivered,before,after),
-    ensures records == records_for(history,crate::change_plan::hashes(records),delivered,before,after),
+proof fn realized_records(history: &History,records: Seq<crate::history::change_plan::Change>,delivered: Set<CommitHash>,before: Set<CommitHash>,after: Set<CommitHash>)
+    requires forall|i: int| 0 <= i < records.len() ==> crate::history::change_plan::mapped(history,records[i],delivered,before,after),
+    ensures records == records_for(history,crate::history::change_plan::hashes(records),delivered,before,after),
 {
     history.representation();
-    assert forall|i: int| 0 <= i < records.len() implies records[i] == records_for(history,crate::change_plan::hashes(records),delivered,before,after)[i] by {};
-    assert(records =~= records_for(history,crate::change_plan::hashes(records),delivered,before,after));
+    assert forall|i: int| 0 <= i < records.len() implies records[i] == records_for(history,crate::history::change_plan::hashes(records),delivered,before,after)[i] by {};
+    assert(records =~= records_for(history,crate::history::change_plan::hashes(records),delivered,before,after));
 }
-proof fn translation_concat(history: &History,cp: &Checkpoint,a: Seq<crate::change_plan::Change>,b: Seq<crate::change_plan::Change>)
+proof fn translation_concat(history: &History,cp: &Checkpoint,a: Seq<crate::history::change_plan::Change>,b: Seq<crate::history::change_plan::Change>)
     ensures events::translated(history,cp,a+b) == events::translated(history,cp,a)+events::translated(history,cp,b),
     decreases b.len(),
 {
@@ -41,9 +41,9 @@ proof fn translation_concat(history: &History,cp: &Checkpoint,a: Seq<crate::chan
         assert((a+b).drop_last() =~= a+b.drop_last());
         assert((events::translated(history,cp,a)+events::translated(history,cp,b.drop_last()))+events::record_event(history,cp,b.last()) =~=
             events::translated(history,cp,a)+(events::translated(history,cp,b.drop_last())+events::record_event(history,cp,b.last())));
-    } else { assert(b =~= Seq::<crate::change_plan::Change>::empty()); assert(a+b =~= a); }
+    } else { assert(b =~= Seq::<crate::history::change_plan::Change>::empty()); assert(a+b =~= a); }
 }
-proof fn translation_rejections(history: &History,x: &Checkpoint,y: &Checkpoint,records: Seq<crate::change_plan::Change>)
+proof fn translation_rejections(history: &History,x: &Checkpoint,y: &Checkpoint,records: Seq<crate::history::change_plan::Change>)
     requires x.rejected_view() == y.rejected_view(),
     ensures events::translated(history,x,records) == events::translated(history,y,records),
     decreases records.len(),
@@ -109,7 +109,7 @@ pub(crate) open spec fn room(driver: &Materialization) -> bool {
     driver.protocol.sequence() + driver.source.unwrap().selected().len() < u64::MAX
 }
 
-pub(crate) fn retained_plan<O,Q>(driver: &mut Materialization,ledger: &Ledger<O,Q>,budget: usize) -> (batch: Batch)
+pub(crate) fn retained_plan(driver: &mut Materialization,ledger: &Ledger,budget: usize) -> (batch: Batch)
     requires ready(old(driver),&ledger.history_view()),!old(driver).source.unwrap().finished(),budget > 0,
         old(driver).protocol.sequence() < u64::MAX,
     ensures final(driver).plan_outcome(old(driver),ledger,budget,Ok(Some(batch))),
@@ -125,7 +125,7 @@ pub(crate) fn retained_plan<O,Q>(driver: &mut Materialization,ledger: &Ledger<O,
         if result is Err { assert(false); }
         if result->Ok_0 is None { assert(false); }
         let batch = result->Ok_0.unwrap();
-        let (origin,records) = choose|s: crate::materialization_source::Source,r: Seq<crate::change_plan::Change>|
+        let (origin,records) = choose|s: crate::materialize::source::Source,r: Seq<crate::history::change_plan::Change>|
             driver.issued_from(&before,&ledger.history_view(),&ledger.permissions_view(),budget,&batch,s,r);
         assert(origin == before.source.unwrap());
         assert(records.len() > 0);
@@ -134,7 +134,7 @@ pub(crate) fn retained_plan<O,Q>(driver: &mut Materialization,ledger: &Ledger<O,
 }
 
 /// No new feedback: the planner has already filtered every active delivery.
-pub(crate) fn acknowledge_planned<O,Q>(driver: &mut Materialization,ledger: &Ledger<O,Q>,batch: Batch)
+pub(crate) fn acknowledge_planned(driver: &mut Materialization,ledger: &Ledger,batch: Batch)
     requires old(driver).guard_valid(&ledger.history_view()),old(driver).protocol.accepts(&batch),
         old(driver).source_consistent() && old(driver).checkpoint_consistent() && old(driver).counters_consistent(),
         old(driver).pending_checkpoint_matches_source(),old(driver).protocol.pending_events() == batch.events_view(),
@@ -156,8 +156,8 @@ pub(crate) fn acknowledge_planned<O,Q>(driver: &mut Materialization,ledger: &Led
 }
 
 /// The returned ghost trace is obtained from the actual batch tokens and issued records.
-pub(crate) fn step_pair<OA,QA,OB,QB>(left: &mut Materialization,right: &mut Materialization,
-    a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,budget: usize)
+pub(crate) fn step_pair(left: &mut Materialization,right: &mut Materialization,
+    a: &Ledger,b: &Ledger,budget: usize)
     -> (out: Ghost<(Seq<CommitHash>,Seq<EventView<u64>>,Seq<EventView<u64>>)> )
     requires eq::compatible(&a.history_view(),&b.history_view()),budget > 0,
         ready(old(left),&a.history_view()),ready(old(right),&b.history_view()),
@@ -185,7 +185,7 @@ pub(crate) fn step_pair<OA,QA,OB,QB>(left: &mut Materialization,right: &mut Mate
         final(left).source.unwrap().processed() == old(left).source.unwrap().processed()+out@.0.len(),
         final(left).source.unwrap().selected() == old(left).source.unwrap().selected().difference(out@.0.to_set()),
         final(left).source.unwrap().selected().len() < old(left).source.unwrap().selected().len(),
-        crate::change_plan::scheduled(&a.history_view(),old(left).source.unwrap().selected(),out@.0),out@.0.no_duplicates(),out@.0.len() > 0,
+        crate::history::change_plan::scheduled(&a.history_view(),old(left).source.unwrap().selected(),out@.0),out@.0.no_duplicates(),out@.0.len() > 0,
         out@.0.len() == vstd::math::min(old(left).source.unwrap().selected().len() as int,budget as int),
         observations(out@.1) == observations(out@.2),
         out@.1 == expected(&a.history_view(),&old(left).checkpoint,out@.0,old(left).source.unwrap().delivered_members(),old(left).source.unwrap().before_members(),old(left).source.unwrap().after_members()),
@@ -203,23 +203,23 @@ pub(crate) fn step_pair<OA,QA,OB,QB>(left: &mut Materialization,right: &mut Mate
         left.plan_facts(&lx,a,budget,Ok(Some(x))); right.plan_facts(&ly,b,budget,Ok(Some(y)));
     }
     let ghost emitted_x = x.events_view(); let ghost emitted_y = y.events_view();
-    let ghost (origin,records) = choose|s: crate::materialization_source::Source,r: Seq<crate::change_plan::Change>|
+    let ghost (origin,records) = choose|s: crate::materialize::source::Source,r: Seq<crate::history::change_plan::Change>|
         left.issued_from(&lx,&a.history_view(),&a.permissions_view(),budget,&x,s,r);
-    let ghost (origin_y,records_y) = choose|s: crate::materialization_source::Source,r: Seq<crate::change_plan::Change>|
+    let ghost (origin_y,records_y) = choose|s: crate::materialize::source::Source,r: Seq<crate::history::change_plan::Change>|
         right.issued_from(&ly,&b.history_view(),&b.permissions_view(),budget,&y,s,r);
     assert(origin == lx.source.unwrap() && origin_y == ly.source.unwrap());
     proof {
         eq::records_equivalent(&a.history_view(),&b.history_view(),origin.selected(),records,records_y,origin.delivered_members(),origin.before_members(),origin.after_members());
         realized_records(&a.history_view(),records,origin.delivered_members(),origin.before_members(),origin.after_members());
         realized_records(&b.history_view(),records_y,origin_y.delivered_members(),origin_y.before_members(),origin_y.after_members());
-        assert(crate::change_plan::hashes(records) =~= crate::change_plan::hashes(records_y)) by {
+        assert(crate::history::change_plan::hashes(records) =~= crate::history::change_plan::hashes(records_y)) by {
             assert forall|i: int| 0 <= i < records.len() implies records[i].hash == records_y[i].hash by {
                 assert(eq::logical(records)[i] == eq::logical(records_y)[i]);
             }
         }
     }
     acknowledge_planned(left,a,x); acknowledge_planned(right,b,y);
-    Ghost((crate::change_plan::hashes(records),emitted_x,emitted_y))
+    Ghost((crate::history::change_plan::hashes(records),emitted_x,emitted_y))
 }
 
 /// Ghost evidence of the actual emitted trace and cumulative completed counts.
@@ -266,8 +266,8 @@ proof fn append_trace(history: &History,old: Trace,hashes: Seq<CommitHash>,emitt
 /// A real loop over public driver calls. It never plans past the saved capture.
 /// No new feedback is supplied inside the loop; existing direct/cascade rejections
 /// are retained. Mathematical trace totals do not assume runtime counter capacity.
-pub(crate) fn drain_pair<OA,QA,OB,QB>(left: &mut Materialization,right: &mut Materialization,
-    a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,budget: usize) -> (out: Ghost<(Trace,Trace)>)
+pub(crate) fn drain_pair(left: &mut Materialization,right: &mut Materialization,
+    a: &Ledger,b: &Ledger,budget: usize) -> (out: Ghost<(Trace,Trace)>)
     requires eq::compatible(&a.history_view(),&b.history_view()),budget > 0,
         ready(old(left),&a.history_view()),ready(old(right),&b.history_view()),
         replay_examples::related(&old(left).source.unwrap(),&old(right).source.unwrap()),
@@ -289,7 +289,7 @@ pub(crate) fn drain_pair<OA,QA,OB,QB>(left: &mut Materialization,right: &mut Mat
         final(left).supports_visibility_changes == old(left).supports_visibility_changes,final(right).supports_visibility_changes == old(right).supports_visibility_changes,
         crate::replay_examples::related(&final(left).source.unwrap(),&final(right).source.unwrap()),
         out@.0.hashes == out@.1.hashes,out@.0.hashes.to_set() == old(left).source.unwrap().selected(),out@.0.hashes.no_duplicates(),
-        crate::change_plan::scheduled(&a.history_view(),old(left).source.unwrap().selected(),out@.0.hashes),
+        crate::history::change_plan::scheduled(&a.history_view(),old(left).source.unwrap().selected(),out@.0.hashes),
         observations(out@.0.events) == observations(out@.1.events),trace_counts(out@.0) && trace_counts(out@.1),
         out@.0.events == expected(&a.history_view(),&old(left).checkpoint,out@.0.hashes,old(left).source.unwrap().delivered_members(),old(left).source.unwrap().before_members(),old(left).source.unwrap().after_members()),
         out@.1.events == expected(&b.history_view(),&old(right).checkpoint,out@.1.hashes,old(right).source.unwrap().delivered_members(),old(right).source.unwrap().before_members(),old(right).source.unwrap().after_members()),
@@ -332,7 +332,7 @@ pub(crate) fn drain_pair<OA,QA,OB,QB>(left: &mut Materialization,right: &mut Mat
             left.source.unwrap().processed() == initial_x.source.unwrap().processed()+tx.hashes.len(),
             left.source.unwrap().selected() == initial.difference(tx.hashes.to_set()),
             initial_x.source.unwrap().processed()+initial.len() == initial_x.source.unwrap().total(),
-            tx.hashes == ty.hashes,crate::change_plan::scheduled(&a.history_view(),initial,tx.hashes),
+            tx.hashes == ty.hashes,crate::history::change_plan::scheduled(&a.history_view(),initial,tx.hashes),
             observations(tx.events) == observations(ty.events),trace_counts(tx) && trace_counts(ty),
             tx.delivered == ty.delivered && tx.activated == ty.activated && tx.retracted == ty.retracted,
             tx.batches == ty.batches,tx.batches <= tx.hashes.len(),
@@ -350,8 +350,8 @@ pub(crate) fn drain_pair<OA,QA,OB,QB>(left: &mut Materialization,right: &mut Mat
             left.representation(); right.representation();
             expected_append(&a.history_view(),&initial_x.checkpoint,&before.checkpoint,tx.hashes,hashes,before.source.unwrap().delivered_members(),before.source.unwrap().before_members(),before.source.unwrap().after_members());
             expected_append(&b.history_view(),&initial_y.checkpoint,&before_y.checkpoint,ty.hashes,hashes,before_y.source.unwrap().delivered_members(),before_y.source.unwrap().before_members(),before_y.source.unwrap().after_members());
-            crate::materialization_source::schedule_append(&a.history_view(),initial,tx.hashes,hashes);
-            crate::materialization_source::concat_set(tx.hashes,hashes);
+            crate::materialize::source::schedule_append(&a.history_view(),initial,tx.hashes,hashes);
+            crate::materialize::source::concat_set(tx.hashes,hashes);
             assert(initial.difference(tx.hashes.to_set()).difference(hashes.to_set()) =~= initial.difference((tx.hashes+hashes).to_set()));
             assert(observations(tx.events+ex) =~= observations(tx.events)+observations(ex));
             assert(observations(ty.events+ey) =~= observations(ty.events)+observations(ey));
@@ -364,7 +364,7 @@ pub(crate) fn drain_pair<OA,QA,OB,QB>(left: &mut Materialization,right: &mut Mat
         }
     }
     proof {
-        crate::change_plan::schedule_facts(&a.history_view(),initial,tx.hashes);
+        crate::history::change_plan::schedule_facts(&a.history_view(),initial,tx.hashes);
         assert(left.source.unwrap().finished());
         assert(left.source.unwrap().selected().is_empty());
         assert(initial.difference(tx.hashes.to_set()).is_empty());
@@ -398,19 +398,19 @@ proof fn join_trace(history: &History,x: Trace,y: Trace)
 /// Saved prefix + returned suffix is exactly the whole canonical source selection.
 pub(crate) open spec fn resumed_trace(history: &History,checkpoint: &Checkpoint,trace: Trace) -> bool {
     let progress = checkpoint.progress_view().unwrap();
-    let initial = crate::materialization_source::requested(history,&checkpoint.cursor_view(),&progress.target,progress.delivery_heads@);
+    let initial = crate::materialize::source::requested(history,&checkpoint.cursor_view(),&progress.target,progress.delivery_heads@);
     exists|skipped: Seq<CommitHash>| skipped.len() == progress.applied
-        && crate::change_plan::scheduled(history,initial,skipped)
-        && crate::change_plan::scheduled(history,initial,skipped+trace.hashes)
+        && crate::history::change_plan::scheduled(history,initial,skipped)
+        && crate::history::change_plan::scheduled(history,initial,skipped+trace.hashes)
         && (skipped+trace.hashes).to_set() == initial && (skipped+trace.hashes).no_duplicates()
 }
 
 #[verifier::spinoff_prover]
 #[verifier::rlimit(20)]
-proof fn initial_envelope<OA,QA,OB,QB>(left: &Materialization,right: &Materialization,
-    before: &Materialization,prior_y: &Materialization,a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,checkpoint: &Checkpoint,
-    supports: bool,budget: usize,x: &Batch,y: &Batch,origin: &crate::materialization_source::Source,
-    records: Seq<crate::change_plan::Change>,input: &crate::materialization_start::Inputs)
+proof fn initial_envelope(left: &Materialization,right: &Materialization,
+    before: &Materialization,prior_y: &Materialization,a: &Ledger,b: &Ledger,checkpoint: &Checkpoint,
+    supports: bool,budget: usize,x: &Batch,y: &Batch,origin: &crate::materialize::source::Source,
+    records: Seq<crate::history::change_plan::Change>,input: &crate::materialize::start::Inputs)
     requires eq::compatible(&a.history_view(),&b.history_view()),checkpoint.progress_view() is Some,
         before.fresh(),prior_y.fresh(),before.checkpoint_view().same(checkpoint),prior_y.checkpoint_view().same(checkpoint),
         before.supports_visibility() == supports,prior_y.supports_visibility() == supports,
@@ -418,8 +418,8 @@ proof fn initial_envelope<OA,QA,OB,QB>(left: &Materialization,right: &Materializ
         right.plan_outcome(prior_y,b,budget,Ok(Some(*y))),right.plan_errors(prior_y,b,budget,Ok(Some(*y))),
         left.issued_from(before,&a.history_view(),&a.permissions_view(),budget,x,*origin,records),
         input.matches(&a.history_view(),&before.checkpoint,&a.permissions_view(),supports),input.started(&a.history_view(),origin),
-    ensures x.events_view() == saved_events(&a.history_view(),checkpoint,crate::change_plan::hashes(records)),
-        y.events_view() == saved_events(&b.history_view(),checkpoint,crate::change_plan::hashes(records)),
+    ensures x.events_view() == saved_events(&a.history_view(),checkpoint,crate::history::change_plan::hashes(records)),
+        y.events_view() == saved_events(&b.history_view(),checkpoint,crate::history::change_plan::hashes(records)),
         origin.delivered_members() == a.history_view().causal_from(checkpoint.cursor_view().delivery_view()),
         origin.before_members() == a.history_view().authorized_from(checkpoint.cursor_view().target_view().heads_view(),&checkpoint.cursor_view().target_view().permissions_view()),
         origin.after_members() == a.history_view().authorized_from(checkpoint.progress_view().unwrap().target.heads_view(),&checkpoint.progress_view().unwrap().target.permissions_view()),
@@ -429,9 +429,9 @@ proof fn initial_envelope<OA,QA,OB,QB>(left: &Materialization,right: &Materializ
 {
     before.initial_facts(); prior_y.initial_facts(); before.representation(); prior_y.representation();
     left.plan_facts(before,a,budget,Ok(Some(*x))); right.plan_facts(prior_y,b,budget,Ok(Some(*y)));
-    let (origin_y,records_y) = choose|s: crate::materialization_source::Source,r: Seq<crate::change_plan::Change>|
+    let (origin_y,records_y) = choose|s: crate::materialize::source::Source,r: Seq<crate::history::change_plan::Change>|
         right.issued_from(prior_y,&b.history_view(),&b.permissions_view(),budget,y,s,r);
-    let iy = choose|i: crate::materialization_start::Inputs| i.matches(&b.history_view(),&prior_y.checkpoint,&b.permissions_view(),supports)
+    let iy = choose|i: crate::materialize::start::Inputs| i.matches(&b.history_view(),&prior_y.checkpoint,&b.permissions_view(),supports)
         && i.started(&b.history_view(),&origin_y);
     input.base.target_view().same_authorization(&checkpoint.cursor_view().target_view(),&a.history_view());
     input.target.same_authorization(&checkpoint.progress_view().unwrap().target,&a.history_view());
@@ -442,7 +442,7 @@ proof fn initial_envelope<OA,QA,OB,QB>(left: &Materialization,right: &Materializ
     eq::records_equivalent(&a.history_view(),&b.history_view(),origin.selected(),records,records_y,origin.delivered_members(),origin.before_members(),origin.after_members());
     realized_records(&a.history_view(),records,origin.delivered_members(),origin.before_members(),origin.after_members());
     realized_records(&b.history_view(),records_y,origin_y.delivered_members(),origin_y.before_members(),origin_y.after_members());
-    assert(crate::change_plan::hashes(records) =~= crate::change_plan::hashes(records_y)) by {
+    assert(crate::history::change_plan::hashes(records) =~= crate::history::change_plan::hashes(records_y)) by {
         assert forall|i: int| 0 <= i < records.len() implies records[i].hash == records_y[i].hash by {
             assert(eq::logical(records)[i] == eq::logical(records_y)[i]);
         }
@@ -455,16 +455,16 @@ proof fn initial_envelope<OA,QA,OB,QB>(left: &Materialization,right: &Materializ
 /// Existing rejections and divergent current ledger policies do not retarget replay.
 // Isolate the public composition's map/sequence triggers from unrelated modules;
 // the bounded resource limit changes solver effort, not the theorem's premises.
-pub(crate) fn public_drain<OA,QA,OB,QB>(a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,checkpoint: &Checkpoint,
+pub(crate) fn public_drain(a: &Ledger,b: &Ledger,checkpoint: &Checkpoint,
     supports: bool,budget: usize) -> (out: (Checkpoint,Checkpoint,Ghost<(Trace,Trace)>))
     requires eq::equivalent(&a.history_view(),&b.history_view()),replay_plan::resumable(&a.history_view(),checkpoint),budget > 0,
-        crate::materialization_source::requested(&a.history_view(),&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@).len()+1 < u64::MAX,
+        crate::materialize::source::requested(&a.history_view(),&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@).len()+1 < u64::MAX,
     ensures out.0.same(&out.1),out.0.progress_view() is None && out.1.progress_view() is None,
         out.0.cursor_view().delivery_view() == checkpoint.progress_view().unwrap().delivery_heads@,
         out.0.cursor_view().target_view().same(&checkpoint.progress_view().unwrap().target),
         out.0.rejected_view() == checkpoint.rejected_view(),out.0.follow_view().same(&checkpoint.follow_view()),
         out.2@.0.hashes == out.2@.1.hashes,resumed_trace(&a.history_view(),checkpoint,out.2@.0),out.2@.0.hashes.no_duplicates(),
-        out.2@.0.hashes.len()+checkpoint.progress_view().unwrap().applied == crate::materialization_source::requested(&a.history_view(),&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@).len(),
+        out.2@.0.hashes.len()+checkpoint.progress_view().unwrap().applied == crate::materialize::source::requested(&a.history_view(),&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@).len(),
         observations(out.2@.0.events) == observations(out.2@.1.events),trace_counts(out.2@.0) && trace_counts(out.2@.1),
         out.2@.0.events == saved_events(&a.history_view(),checkpoint,out.2@.0.hashes),
         out.2@.1.events == saved_events(&b.history_view(),checkpoint,out.2@.1.hashes),
@@ -479,17 +479,17 @@ pub(crate) fn public_drain<OA,QA,OB,QB>(a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,chec
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(60)]
-pub(crate) fn public_drain_compatible<OA,QA,OB,QB>(a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,checkpoint: &Checkpoint,
+#[verifier::rlimit(120)]
+pub(crate) fn public_drain_compatible(a: &Ledger,b: &Ledger,checkpoint: &Checkpoint,
     supports: bool,budget: usize) -> (out: (Checkpoint,Checkpoint,Ghost<(Trace,Trace)>))
     requires eq::compatible(&a.history_view(),&b.history_view()),replay_plan::resumable(&a.history_view(),checkpoint),replay_plan::resumable(&b.history_view(),checkpoint),budget > 0,
-        crate::materialization_source::requested(&a.history_view(),&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@).len()+1 < u64::MAX,
+        crate::materialize::source::requested(&a.history_view(),&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@).len()+1 < u64::MAX,
     ensures out.0.same(&out.1),out.0.progress_view() is None && out.1.progress_view() is None,
         out.0.cursor_view().delivery_view() == checkpoint.progress_view().unwrap().delivery_heads@,
         out.0.cursor_view().target_view().same(&checkpoint.progress_view().unwrap().target),
         out.0.rejected_view() == checkpoint.rejected_view(),out.0.follow_view().same(&checkpoint.follow_view()),
         out.2@.0.hashes == out.2@.1.hashes,resumed_trace(&a.history_view(),checkpoint,out.2@.0),out.2@.0.hashes.no_duplicates(),
-        out.2@.0.hashes.len()+checkpoint.progress_view().unwrap().applied == crate::materialization_source::requested(&a.history_view(),&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@).len(),
+        out.2@.0.hashes.len()+checkpoint.progress_view().unwrap().applied == crate::materialize::source::requested(&a.history_view(),&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@).len(),
         observations(out.2@.0.events) == observations(out.2@.1.events),trace_counts(out.2@.0) && trace_counts(out.2@.1),
         out.2@.0.events == saved_events(&a.history_view(),checkpoint,out.2@.0.hashes),
         out.2@.1.events == saved_events(&b.history_view(),checkpoint,out.2@.1.hashes),
@@ -508,17 +508,17 @@ pub(crate) fn public_drain_compatible<OA,QA,OB,QB>(a: &Ledger<OA,QA>,b: &Ledger<
     let ghost prior_y = choose|p: Materialization| p.fresh() && p.checkpoint_view().same(checkpoint) && p.supports_visibility() == supports
         && right.plan_outcome(&p,b,budget,Ok(Some(y))) && right.plan_errors(&p,b,budget,Ok(Some(y)));
     proof { prior_y.initial_facts(); prior_y.representation(); right.plan_facts(&prior_y,b,budget,Ok(Some(y))); }
-    let ghost (origin,records) = choose|s: crate::materialization_source::Source,r: Seq<crate::change_plan::Change>|
+    let ghost (origin,records) = choose|s: crate::materialize::source::Source,r: Seq<crate::history::change_plan::Change>|
         left.issued_from(&before,&a.history_view(),&a.permissions_view(),budget,&x,s,r);
-    let ghost input = choose|i: crate::materialization_start::Inputs| i.matches(&a.history_view(),&before.checkpoint,&a.permissions_view(),supports)
+    let ghost input = choose|i: crate::materialize::start::Inputs| i.matches(&a.history_view(),&before.checkpoint,&a.permissions_view(),supports)
         && i.started(&a.history_view(),&origin);
     proof {
-        crate::materialization_source::same_request(&a.history_view(),&input.base,&checkpoint.cursor_view(),&input.target,&checkpoint.progress_view().unwrap().target,input.delivery@);
+        crate::materialize::source::same_request(&a.history_view(),&input.base,&checkpoint.cursor_view(),&input.target,&checkpoint.progress_view().unwrap().target,input.delivery@);
     }
-    let ghost initial = crate::materialization_source::requested(&a.history_view(),&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@);
-    let ghost skipped = choose|p: Seq<CommitHash>| p.len() == input.processed && crate::change_plan::scheduled(&a.history_view(),initial,p)
+    let ghost initial = crate::materialize::source::requested(&a.history_view(),&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@);
+    let ghost skipped = choose|p: Seq<CommitHash>| p.len() == input.processed && crate::history::change_plan::scheduled(&a.history_view(),initial,p)
         && origin.selected() == initial.difference(p.to_set());
-    let ghost prefix_x = Trace {hashes:crate::change_plan::hashes(records),events:x.events_view(),
+    let ghost prefix_x = Trace {hashes:crate::history::change_plan::hashes(records),events:x.events_view(),
         delivered:left.protocol.pending_value().unwrap().counts.delivered as nat,activated:left.protocol.pending_value().unwrap().counts.activated as nat,
         retracted:left.protocol.pending_value().unwrap().counts.retracted as nat,batches:1};
     let ghost prefix_y = Trace {hashes:prefix_x.hashes,events:y.events_view(),delivered:prefix_x.delivered,
@@ -543,12 +543,12 @@ pub(crate) fn public_drain_compatible<OA,QA,OB,QB>(a: &Ledger<OA,QA>,b: &Ledger<
     let ghost ty = Trace {hashes:prefix_y.hashes+ry.hashes,events:prefix_y.events+ry.events,delivered:prefix_y.delivered+ry.delivered,
         activated:prefix_y.activated+ry.activated,retracted:prefix_y.retracted+ry.retracted,batches:prefix_y.batches+ry.batches};
     proof {
-        crate::materialization_source::schedule_append(&a.history_view(),origin.selected(),prefix_x.hashes,rx.hashes);
-        crate::materialization_source::schedule_append(&a.history_view(),initial,skipped,tx.hashes);
-        crate::change_plan::schedule_facts(&a.history_view(),initial,skipped+tx.hashes);
-        crate::materialization_source::concat_set(prefix_x.hashes,rx.hashes);
-        crate::materialization_source::concat_set(skipped,tx.hashes);
-        crate::change_plan::schedule_facts(&a.history_view(),initial,skipped);
+        crate::materialize::source::schedule_append(&a.history_view(),origin.selected(),prefix_x.hashes,rx.hashes);
+        crate::materialize::source::schedule_append(&a.history_view(),initial,skipped,tx.hashes);
+        crate::history::change_plan::schedule_facts(&a.history_view(),initial,skipped+tx.hashes);
+        crate::materialize::source::concat_set(prefix_x.hashes,rx.hashes);
+        crate::materialize::source::concat_set(skipped,tx.hashes);
+        crate::history::change_plan::schedule_facts(&a.history_view(),initial,skipped);
         assert((skipped+tx.hashes).to_set() =~= initial);
         assert(tx.events == saved_events(&a.history_view(),checkpoint,tx.hashes));
         assert(ty.events == saved_events(&b.history_view(),checkpoint,ty.hashes));
@@ -568,14 +568,14 @@ pub(crate) fn public_drain_compatible<OA,QA,OB,QB>(a: &Ledger<OA,QA>,b: &Ledger<
 
 pub(crate) proof fn suffix_members(history: &History,checkpoint: &Checkpoint,trace: Trace)
     requires resumed_trace(history,checkpoint,trace),
-    ensures trace.hashes.to_set().subset_of(crate::materialization_source::requested(history,&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@)),
-        checkpoint.progress_view().unwrap().applied == 0 ==> trace.hashes.to_set() == crate::materialization_source::requested(history,&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@),
+    ensures trace.hashes.to_set().subset_of(crate::materialize::source::requested(history,&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@)),
+        checkpoint.progress_view().unwrap().applied == 0 ==> trace.hashes.to_set() == crate::materialize::source::requested(history,&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@),
 {
     let progress = checkpoint.progress_view().unwrap();
-    let initial = crate::materialization_source::requested(history,&checkpoint.cursor_view(),&progress.target,progress.delivery_heads@);
-    let p = choose|p: Seq<CommitHash>| p.len() == progress.applied && crate::change_plan::scheduled(history,initial,p)
-        && crate::change_plan::scheduled(history,initial,p+trace.hashes) && (p+trace.hashes).to_set() == initial && (p+trace.hashes).no_duplicates();
-    crate::materialization_source::concat_set(p,trace.hashes);
+    let initial = crate::materialize::source::requested(history,&checkpoint.cursor_view(),&progress.target,progress.delivery_heads@);
+    let p = choose|p: Seq<CommitHash>| p.len() == progress.applied && crate::history::change_plan::scheduled(history,initial,p)
+        && crate::history::change_plan::scheduled(history,initial,p+trace.hashes) && (p+trace.hashes).to_set() == initial && (p+trace.hashes).no_duplicates();
+    crate::materialize::source::concat_set(p,trace.hashes);
     if progress.applied == 0 { assert(p =~= Seq::<CommitHash>::empty()); }
 }
 
@@ -585,13 +585,13 @@ pub(crate) proof fn suffix_unique(history: &History,checkpoint: &Checkpoint,x: T
     ensures x.hashes == y.hashes,
 {
     let progress = checkpoint.progress_view().unwrap();
-    let initial = crate::materialization_source::requested(history,&checkpoint.cursor_view(),&progress.target,progress.delivery_heads@);
-    let p = choose|p: Seq<CommitHash>| p.len() == progress.applied && crate::change_plan::scheduled(history,initial,p)
-        && crate::change_plan::scheduled(history,initial,p+x.hashes) && (p+x.hashes).to_set() == initial && (p+x.hashes).no_duplicates();
-    let q = choose|q: Seq<CommitHash>| q.len() == progress.applied && crate::change_plan::scheduled(history,initial,q)
-        && crate::change_plan::scheduled(history,initial,q+y.hashes) && (q+y.hashes).to_set() == initial && (q+y.hashes).no_duplicates();
+    let initial = crate::materialize::source::requested(history,&checkpoint.cursor_view(),&progress.target,progress.delivery_heads@);
+    let p = choose|p: Seq<CommitHash>| p.len() == progress.applied && crate::history::change_plan::scheduled(history,initial,p)
+        && crate::history::change_plan::scheduled(history,initial,p+x.hashes) && (p+x.hashes).to_set() == initial && (p+x.hashes).no_duplicates();
+    let q = choose|q: Seq<CommitHash>| q.len() == progress.applied && crate::history::change_plan::scheduled(history,initial,q)
+        && crate::history::change_plan::scheduled(history,initial,q+y.hashes) && (q+y.hashes).to_set() == initial && (q+y.hashes).no_duplicates();
     (p+x.hashes).unique_seq_to_set(); (q+y.hashes).unique_seq_to_set();
-    crate::materialization_source::schedule_prefix(history,initial,p+x.hashes,q+y.hashes,initial.len());
+    crate::materialize::source::schedule_prefix(history,initial,p+x.hashes,q+y.hashes,initial.len());
     assert((p+x.hashes).take(initial.len() as int) =~= p+x.hashes);
     assert((q+y.hashes).take(initial.len() as int) =~= q+y.hashes);
     assert forall|i: int| 0 <= i < x.hashes.len() implies x.hashes[i] == y.hashes[i] by {

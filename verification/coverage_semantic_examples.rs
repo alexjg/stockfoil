@@ -2,7 +2,7 @@
 //! Accepted facts concern the supplied hashes, not unproved transcript provenance.
 use vstd::prelude::*;
 use crate::{coverage_semantics as meaning,coverage_run_examples as driver,
-    coverage_run as run,member_shape::{MemberShape,ParentRef,links_valid},signature_rows::{self,Evidence}};
+    admission::coverage_run as run,meta::{MemberShape,ParentRef,links_valid},admission::signature_rows::{self,Evidence}};
 verus! {
 pub(crate) open spec fn accepted_member(members: Seq<MemberShape>,hashes: Seq<crate::commit_hash::CommitHash>,rows: Seq<Evidence>,n: int) -> bool {
     exists|r: int| 0 <= r < rows.len() && rows[r].author == members[n].author
@@ -39,7 +39,7 @@ pub(crate) proof fn accepted_iff(members: Seq<MemberShape>,hashes: Seq<crate::co
 }
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
-pub(crate) fn check_and_cover(members: &[MemberShape],hashes: &[crate::commit_hash::CommitHash],evidence: &[Evidence],budget: usize) -> (out: Result<bool,crate::api_error::Error>)
+pub(crate) fn check_and_cover(members: &[MemberShape],hashes: &[crate::commit_hash::CommitHash],evidence: &[Evidence],budget: usize) -> (out: Result<bool,crate::error::Error>)
     requires links_valid(members@),hashes.len() == members.len(),
         ((members.len()+63)/64)*run::cost_prefix(members@,members.len() as int) <= usize::MAX,
     ensures match out {
@@ -92,10 +92,10 @@ pub(crate) fn ancestor_and_missing_author_witness() {
     let members=vec![MemberShape {author:b,parents:vec![]},
         MemberShape {author:a,parents:vec![ParentRef::Member(0),ParentRef::External(crate::commit_hash::CommitHash([9u8;32])),ParentRef::Member(0)]},
         MemberShape {author:a,parents:vec![ParentRef::Member(1)]}];
-    let rows=vec![Evidence {author:a,member:2,signature:crate::history_data::Signature([0u8;64])},
-        Evidence {author:b,member:2,signature:crate::history_data::Signature([0u8;64])},
-        Evidence {author:a,member:2,signature:crate::history_data::Signature([0u8;64])},
-        Evidence {author:c,member:2,signature:crate::history_data::Signature([0u8;64])}];
+    let rows=vec![Evidence {author:a,member:2,signature:crate::history::data::Signature([0u8;64])},
+        Evidence {author:b,member:2,signature:crate::history::data::Signature([0u8;64])},
+        Evidence {author:a,member:2,signature:crate::history::data::Signature([0u8;64])},
+        Evidence {author:c,member:2,signature:crate::history::data::Signature([0u8;64])}];
     let ghost g=crate::coverage_refinement::member_graph(members@);
     assert(g[0] =~= ISet::<int>::empty());
     assert(g[1] =~= ISet::empty().insert(0int));assert(g[2] =~= ISet::empty().insert(1int));
@@ -109,7 +109,7 @@ pub(crate) fn ancestor_and_missing_author_witness() {
         else { assert(rows@[0].author == members@[n].author); }
     }
     let covered=driver::drain(&members,&rows,0);assert(covered is Ok);
-    let missing=vec![Evidence {author:a,member:2,signature:crate::history_data::Signature([0u8;64])}];
+    let missing=vec![Evidence {author:a,member:2,signature:crate::history::data::Signature([0u8;64])}];
     assert(!meaning::evidence_covers(members@,missing@,0));
     let rejected=driver::drain(&members,&missing,usize::MAX);assert(rejected is Err);
     assert(match rejected {Err((author,n)) => author == b && n == 0, _ => false}) by {

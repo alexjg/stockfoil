@@ -1,7 +1,7 @@
 //! Compose the actual writers and checked readers at the existing wire
 //! column bounds. The executable guard here makes the reader's byte-count
 //! premise explicit without adding a runtime restriction to the writer.
-use crate::{api_error::Error, wire_column_write::{write_booleans, write_integers}, wire_columns::{read_booleans, read_integers}};
+use crate::{error::Error, wire::column_write::{write_booleans, write_integers}, wire::columns::{read_booleans, read_integers}};
 use vstd::prelude::*;
 
 verus! {

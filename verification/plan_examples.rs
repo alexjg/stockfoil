@@ -1,13 +1,13 @@
 //! Callers of the actual public planning API, generic over the real Ledger's untouched fields.
 use vstd::prelude::*;
-use crate::{author::Author, api_error::Error, batch_protocol::EventView,
-    checkpoint::{Checkpoint, Follow}, commit_hash::CommitHash, history::History,
-    ledger::Ledger, materialization_driver::Materialization, materialization_events as events,
+use crate::{author::Author, error::Error, materialize::batch::EventView,
+    materialize::checkpoint::{Checkpoint, Follow}, commit_hash::CommitHash, history::History,
+    ledger::Ledger, materialize::Materialization, materialize::events as events,
     write_permissions::WritePermissions, write_permission::WritePermission};
 
 verus! {
 
-pub(crate) fn public_plan<Options, Queue>(driver: &mut Materialization, ledger: &Ledger<Options, Queue>, budget: usize) {
+pub(crate) fn public_plan(driver: &mut Materialization, ledger: &Ledger, budget: usize) {
     let ghost before = *driver;
     let out = driver.plan(ledger, budget);
     proof { driver.plan_facts(&before, ledger, budget, out); }
@@ -27,7 +27,7 @@ pub(crate) fn public_plan<Options, Queue>(driver: &mut Materialization, ledger: 
     }
 }
 
-pub(crate) fn zero_budget_binds<Options, Queue>(driver: &mut Materialization, ledger: &Ledger<Options, Queue>)
+pub(crate) fn zero_budget_binds(driver: &mut Materialization, ledger: &Ledger)
     requires old(driver).guard_valid(&ledger.history_view()),
 {
     let ghost before = *driver;
@@ -38,7 +38,7 @@ pub(crate) fn zero_budget_binds<Options, Queue>(driver: &mut Materialization, le
     assert(driver.same_except_owner(&before));
 }
 
-pub(crate) fn pending_blocks_plan<Options, Queue>(driver: &mut Materialization, ledger: &Ledger<Options, Queue>, budget: usize)
+pub(crate) fn pending_blocks_plan(driver: &mut Materialization, ledger: &Ledger, budget: usize)
     requires old(driver).guard_valid(&ledger.history_view()), old(driver).protocol.pending_value() is Some, budget > 0,
 {
     let ghost before = *driver;
@@ -48,7 +48,7 @@ pub(crate) fn pending_blocks_plan<Options, Queue>(driver: &mut Materialization, 
     assert(driver.same_except_owner(&before));
 }
 
-pub(crate) fn current_is_exact<Options, Queue>(driver: &Materialization, ledger: &Ledger<Options, Queue>) {
+pub(crate) fn current_is_exact(driver: &Materialization, ledger: &Ledger) {
     let result = driver.is_current(ledger);
     proof { driver.current_facts(ledger); }
     assert(result ==> !driver.poisoned && driver.protocol.pending_value() is None && driver.checkpoint.progress_view() is None);
@@ -56,7 +56,7 @@ pub(crate) fn current_is_exact<Options, Queue>(driver: &Materialization, ledger:
     assert(result ==> ledger.history_view().follow_target(&driver.checkpoint.follow_view(), &ledger.permissions_view(), &driver.checkpoint.cursor_view().target_view()));
 }
 
-pub(crate) fn public_equalities(a: &WritePermissions, b: &WritePermissions, view: &crate::view::ViewPoint, cursor: &crate::view::MaterializationCursor) {
+pub(crate) fn public_equalities(a: &WritePermissions, b: &WritePermissions, view: &crate::materialize::view::ViewPoint, cursor: &crate::materialize::view::MaterializationCursor) {
     let cloned = a.clone();
     let equal = a == &cloned;
     proof { a.same_comparison(&cloned, a); }
@@ -69,12 +69,12 @@ pub(crate) fn public_equalities(a: &WritePermissions, b: &WritePermissions, view
 }
 
 /// A genuinely nonempty History; admission correctness is not a premise of planning.
-pub(crate) fn nonempty_public_plan() {
+pub(crate) fn nonempty_public_plan(format: crate::meta::FormatId) {
     let hash = CommitHash([7; 32]); let author = Author([1; 32]);
-    let mut topology = crate::topology::Topology::new();
+    let mut topology = crate::history::topology::Topology::new();
     let root = crate::topology_examples::add(&mut topology, hash, author, &vec![]);
     let mut history = History::new(); history.topology = topology;
-    let ledger = Ledger { history, author, options: (), permissions: WritePermissions::new().with_unlisted(WritePermission::Unbounded), policy_epoch: 0, queue: () };
+    let ledger = Ledger { history, author, options: crate::admission::ReceiveOptions::new(format), permissions: WritePermissions::new().with_unlisted(WritePermission::Unbounded), policy_epoch: 0, queue: crate::queue::Queue::new() };
     let mut driver = Materialization::new(Follow::Pinned(vec![hash]), true);
     proof {
         ledger.representation();
@@ -92,7 +92,7 @@ pub(crate) fn nonempty_public_plan() {
         assert(ledger.history.causal_from(Seq::empty()) =~= Set::<CommitHash>::empty());
         assert(ledger.history.authorized_from(Seq::empty(), &driver.checkpoint.cursor_view().target_view().permissions_view()) =~= Set::<CommitHash>::empty());
         assert(ledger.history.known(hash));
-        assert(crate::materialization_driver::binding_known(&ledger.history, &driver.checkpoint));
+        assert(crate::materialize::binding_known(&ledger.history, &driver.checkpoint));
     }
     let ghost before = driver;
     let result = driver.plan(&ledger, 1);
@@ -104,8 +104,8 @@ pub(crate) fn nonempty_public_plan() {
         if result is Err {
             let e = result->Err_0;
             assert(driver.source is None);
-            assert(!crate::materialization_start::input_error(&ledger.history, &driver.checkpoint, true, e));
-            let input = choose|input: crate::materialization_start::Inputs|
+            assert(!crate::materialize::start::input_error(&ledger.history, &driver.checkpoint, true, e));
+            let input = choose|input: crate::materialize::start::Inputs|
                 input.matches(&ledger.history, &driver.checkpoint, &ledger.permissions, true) && input.construction_error(&ledger.history, e);
             ledger.history.representation();
             assert(driver.checkpoint.progress_view() is None);
@@ -118,7 +118,7 @@ pub(crate) fn nonempty_public_plan() {
             assert(input.target.heads_view() =~= seq![hash]);
             assert(input.base.delivery_view() =~= Seq::<CommitHash>::empty());
             assert(input.base.target_view().heads_view() =~= Seq::<CommitHash>::empty());
-            assert(crate::materialization_source::valid_request(&ledger.history, &input.base, &input.target, input.delivery@));
+            assert(crate::materialize::source::valid_request(&ledger.history, &input.base, &input.target, input.delivery@));
             assert(false);
         }
     }
@@ -128,12 +128,12 @@ pub(crate) fn nonempty_public_plan() {
         assert(driver.protocol.accepts(&batch));
         assert(batch.events_view().len() <= 1);
         proof {
-            assert(exists|origin: crate::materialization_source::Source, records: Seq<crate::change_plan::Change>|
+            assert(exists|origin: crate::materialize::source::Source, records: Seq<crate::history::change_plan::Change>|
                 driver.issued_from(&before, &ledger.history, &ledger.permissions, 1, &batch, origin, records));
-            let (origin, records) = choose|origin: crate::materialization_source::Source, records: Seq<crate::change_plan::Change>|
+            let (origin, records) = choose|origin: crate::materialize::source::Source, records: Seq<crate::history::change_plan::Change>|
                 driver.issued_from(&before, &ledger.history, &ledger.permissions, 1, &batch, origin, records);
             assert(before.chosen_source(&ledger.history, &ledger.permissions, &origin));
-            let input = choose|input: crate::materialization_start::Inputs|
+            let input = choose|input: crate::materialize::start::Inputs|
                 input.matches(&ledger.history, &before.checkpoint, &ledger.permissions, true) && input.started(&ledger.history, &origin);
             assert(input.delivery@.no_duplicates()); input.delivery@.unique_seq_to_set();
             assert(input.delivery@.len() == 1);
@@ -142,13 +142,13 @@ pub(crate) fn nonempty_public_plan() {
             assert(input.target.heads_view() =~= seq![hash]);
             assert(input.base.delivery_view() =~= Seq::<CommitHash>::empty());
             assert(input.base.target_view().heads_view() =~= Seq::<CommitHash>::empty());
-            crate::materialization_source::same_request(&ledger.history, &input.base, &before.checkpoint.cursor_view(),
+            crate::materialize::source::same_request(&ledger.history, &input.base, &before.checkpoint.cursor_view(),
                 &input.target, &input.target, input.delivery@);
-            let requested = crate::materialization_source::requested(&ledger.history, &input.base, &input.target, input.delivery@);
+            let requested = crate::materialize::source::requested(&ledger.history, &input.base, &input.target, input.delivery@);
             assert(requested =~= Set::empty().insert(hash));
             assert(origin.processed() == 0 && origin.total() == 1 && !origin.reset_pending());
             assert(records.len() == 1);
-            assert(crate::change_plan::mapped(&ledger.history, records[0], origin.delivered_members(), origin.before_members(), origin.after_members()));
+            assert(crate::history::change_plan::mapped(&ledger.history, records[0], origin.delivered_members(), origin.before_members(), origin.after_members()));
             assert(records[0].hash == hash && records[0].newly_delivered);
             assert(records[0].visibility is After);
             assert(records.drop_last() =~= Seq::empty());
@@ -174,7 +174,7 @@ pub(crate) fn nonempty_public_plan() {
         let current = driver.is_current(&ledger);
         proof { driver.current_facts(&ledger); }
         assert(current);
-        let document = crate::document::Document { ledger,codec:(),storage: crate::document_stage::DocumentStorage::new() };
+        let document = crate::document::Document { ledger,codec:(),storage: crate::document::stage::DocumentStorage::new() };
         proof { document.representation(); }
         crate::step_examples::current_checkpoint(&mut driver,&document,false);
 

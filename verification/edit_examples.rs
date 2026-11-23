@@ -1,9 +1,9 @@
 //! Callers of the actual edit phases, using checked native callback contracts.
 use vstd::prelude::*;
-use crate::{api_error::Error, author::Author, checkpoint::{Checkpoint,Follow},
-    draft::Draft, drive_error::DriveError, history::History, ledger::Ledger,
-    materialization_driver::Materialization, step_examples::Recording,
-    view::{MaterializationCursor,ViewPoint}, write_permission::WritePermission,
+use crate::{error::Error, author::Author, materialize::checkpoint::{Checkpoint,Follow},
+    ledger::Draft, drive_error::DriveError, history::History, ledger::Ledger,
+    materialize::Materialization, step_examples::Recording,
+    materialize::view::{MaterializationCursor,ViewPoint}, write_permission::WritePermission,
     write_permissions::WritePermissions};
 
 verus! {
@@ -30,7 +30,7 @@ fn forbidden_edit(_: &mut Recording) -> Result<Option<Vec<u8>>,u8>
     requires false,
 { Err(99) }
 
-pub(crate) fn rejected_before_edit<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,state:&mut Recording)
+pub(crate) fn rejected_before_edit(driver:&mut Materialization,ledger:&Ledger,state:&mut Recording)
     requires !old(driver).edit_ready(ledger),
 {
     let ghost before = *driver; let ghost initial = *state;
@@ -39,7 +39,7 @@ pub(crate) fn rejected_before_edit<O,Q>(driver:&mut Materialization,ledger:&Ledg
     assert(*state == initial && driver.same_except_owner(&before));
 }
 
-pub(crate) fn ready_none<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,state:&mut Recording)
+pub(crate) fn ready_none(driver:&mut Materialization,ledger:&Ledger,state:&mut Recording)
     requires old(driver).edit_ready(ledger),
 {
     let ghost before = *driver; let ghost initial = *state;
@@ -49,7 +49,7 @@ pub(crate) fn ready_none<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,st
     assert(!driver.poisoned && driver.dirty == before.dirty);
 }
 
-pub(crate) fn ready_bytes<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,state:&mut Recording)
+pub(crate) fn ready_bytes(driver:&mut Materialization,ledger:&Ledger,state:&mut Recording)
     requires old(driver).edit_ready(ledger),
 {
     let ghost before = *driver;
@@ -58,7 +58,7 @@ pub(crate) fn ready_bytes<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,s
     assert(state.applied && driver.same_except_owner(&before));
 }
 
-pub(crate) fn ready_failure<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,state:&mut Recording)
+pub(crate) fn ready_failure(driver:&mut Materialization,ledger:&Ledger,state:&mut Recording)
     requires old(driver).edit_ready(ledger),
 {
     let ghost before = *driver;
@@ -68,7 +68,7 @@ pub(crate) fn ready_failure<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>
 }
 
 /// Construct a ready driver from actual empty public values; no edit-ready premise.
-pub(crate) fn constructed_edit() {
+pub(crate) fn constructed_edit(format: crate::meta::FormatId) {
     let history = History::new();
     proof { history.empty_facts(); history.representation(); history.head_set_facts(); }
     let delivery = history.captured_delivery_heads();
@@ -80,7 +80,7 @@ pub(crate) fn constructed_edit() {
     proof { cp.representation(); }
     cp.cursor = MaterializationCursor::from_parts(delivery,ViewPoint::from_parts(Vec::new(),permissions.clone()));
     proof { cp.representation(); }
-    let ledger = Ledger { history,author:Author([1;32]),permissions,options:(),queue:(),policy_epoch:0 };
+    let ledger = Ledger { history,author:Author([1;32]),permissions,options:crate::admission::ReceiveOptions::new(format),queue:crate::queue::Queue::new(),policy_epoch:0 };
     let mut driver = Materialization::resume(cp,true);
     proof {
         ledger.representation(); driver.representation(); driver.initial_facts(); driver.current_facts(&ledger);
@@ -103,14 +103,14 @@ pub(crate) fn constructed_edit() {
     assert(state.applied && !driver.poisoned);
 }
 
-pub(crate) fn failed_publication<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,error:Error) {
+pub(crate) fn failed_publication(driver:&mut Materialization,ledger:&Ledger,error:Error) {
     let ghost before = *driver;
     let out:Result<Option<Draft>,DriveError<u8,u8>> = driver.finish_edit(ledger,Err(error));
     assert(out == Err(DriveError::Stockfoil(error)));
     assert(driver.poisoned_from(&before));
 }
 
-pub(crate) fn acknowledge_published<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,draft:Draft) {
+pub(crate) fn acknowledge_published(driver:&mut Materialization,ledger:&Ledger,draft:Draft) {
     let ghost before = *driver;
     let out:Result<Option<Draft>,DriveError<u8,u8>> = driver.finish_edit(ledger,Ok(draft));
     match out {

@@ -1,7 +1,7 @@
 //! Independent first-depth-stop paths and actual worklist invariants. No
 //! placement/ready/History success predicate is assumed from a driver.
 use vstd::prelude::*;
-use crate::{graph,clock::NodeIdx,storage::{self,Node},storage_refinement::{self,parent_set},commit_hash::CommitHash};
+use crate::{graph,history::clock::NodeIdx,history::storage::{self,Node},storage_refinement::{self,parent_set},commit_hash::CommitHash};
 verus! {
 broadcast use {vstd::seq::group_seq_lemmas,vstd::seq_lib::group_seq_properties};
 pub(crate) open spec fn cut<H,P,C>(nodes: Seq<Node<H,P,C>>,ids: Seq<NodeIdx>,level: usize) -> graph::Graph {

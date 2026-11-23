@@ -1,5 +1,5 @@
 //! Consumers of the opt-in contract through the actual public Codec methods.
-use crate::{bundle_meta::BundleMeta, codec::{Codec, Concatenated, canonical_payloads}};
+use crate::{meta::BundleMeta, codec::{Codec, Concatenated, canonical_payloads}};
 use std::sync::Arc;
 use vstd::prelude::*;
 

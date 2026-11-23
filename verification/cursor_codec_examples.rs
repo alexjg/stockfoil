@@ -1,7 +1,7 @@
 //! Actual public cursor serialization, independent of any history validity premise.
 use vstd::prelude::*;
-use crate::{view::MaterializationCursor, permission_map_codec as maps,
-    reader::Reader, write_permissions::WritePermissions};
+use crate::{materialize::view::MaterializationCursor, wire::permission_map_codec as maps,
+    wire::reader::Reader, write_permissions::WritePermissions};
 
 verus! {
 
@@ -39,13 +39,13 @@ pub(crate) fn map_roundtrip(permissions: &WritePermissions, suffix: &[u8]) {
         assert(maps::encoded(permissions,encoded));
         maps::encoding_decodes(permissions,encoded,suffix@);
         assert(bytes@ == encoded+suffix@);
-        assert(maps::parse(bytes@) == Some((maps::values(permissions),crate::permission_codec::permission_bytes(&permissions.fallback()),suffix@)));
+        assert(maps::parse(bytes@) == Some((maps::values(permissions),crate::wire::permission_codec::permission_bytes(&permissions.fallback()),suffix@)));
     }
     let mut reader = Reader::new(&bytes);
     let decoded = maps::decode(&mut reader).unwrap();
     proof {
         assert(maps::values(&decoded) == maps::values(permissions));
-        assert(crate::permission_codec::permission_bytes(&decoded.fallback()) == crate::permission_codec::permission_bytes(&permissions.fallback()));
+        assert(crate::wire::permission_codec::permission_bytes(&decoded.fallback()) == crate::wire::permission_codec::permission_bytes(&permissions.fallback()));
         maps::same_values(&decoded,permissions);
     }
     assert(decoded.same(permissions));

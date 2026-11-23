@@ -1,10 +1,10 @@
 //! Conditional bridge from reference eager candidate assembly to the batch model.
 //! Concrete History construction must establish the complete table layout.
 use vstd::prelude::*;
-use crate::clock::{NodeIdx, below};
-use crate::tree::Clock;
-use crate::{candidates, difference, materialization};
-pub(crate) use crate::chain_tables::table_layout;
+use crate::history::clock::{NodeIdx, below};
+use crate::history::tree::Clock;
+use crate::{history::candidates, history::difference, materialization};
+pub(crate) use crate::history::chain_tables::table_layout;
 
 verus! {
 
@@ -93,7 +93,7 @@ pub(crate) fn assemble_for_model(
     Ghost(chains): Ghost<Seq<u32>>,
 ) -> (pending: Vec<NodeIdx>)
     requires delivered.ordered(), processed.ordered(), before.ordered(), after.ordered(),
-        forall|c: int| 0 <= c < tables.len() ==> crate::clock::ordered(tables[c]@),
+        forall|c: int| 0 <= c < tables.len() ==> crate::history::clock::ordered(tables[c]@),
         forall|c: u32| delivered.contents().contains_key(c) || before.contents().contains_key(c)
             || after.contents().contains_key(c) ==> c < tables.len(),
         table_layout(difference::tables_view(tables@), chains), chains.len() <= u32::MAX,

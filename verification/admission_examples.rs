@@ -1,8 +1,8 @@
 //! Checked consumers of the production admission mutation, queries and Signed view.
 //! The private mark calls deliberately prove A1 only, not signature coverage.
 use vstd::prelude::*;
-use crate::{author::Author, clock::NodeIdx, commit_hash::CommitHash, history::{History, Ancestry},
-    ledger::Ledger, publication::{Prepared, depth_value}};
+use crate::{author::Author, history::clock::NodeIdx, commit_hash::CommitHash, history::{History, Ancestry},
+    ledger::Ledger, history::publication::{Prepared, depth_value}};
 
 verus! {
 pub(crate) fn draft(history: &mut History, hash: CommitHash, author: Author, parents: Vec<CommitHash>) -> (idx: NodeIdx)
@@ -49,7 +49,7 @@ pub(crate) fn public_publish_keeps_admission(history: &mut History, prepared: Pr
     } }
 }
 
-pub(crate) fn public_commit_keeps_admission<O,Q>(ledger: &mut Ledger<O,Q>, prepared: Prepared) {
+pub(crate) fn public_commit_keeps_admission(ledger: &mut Ledger, prepared: Prepared) {
     let ghost before = *ledger;
     let _result = ledger.commit(prepared,42);
     proof { if before.history_view().admission_safe() {
@@ -58,11 +58,11 @@ pub(crate) fn public_commit_keeps_admission<O,Q>(ledger: &mut Ledger<O,Q>, prepa
     } }
 }
 
-pub(crate) fn public_signed_capture<O,Q>(ledger: &Ledger<O,Q>) -> (out: Ancestry)
+pub(crate) fn public_signed_capture(ledger: &Ledger) -> (out: Ancestry)
     requires ledger.history_view().admission_safe(),
     ensures out.causal() == ledger.history_view().admitted_hashes(),
 {
-    let target = ledger.view(&crate::checkpoint::Follow::Signed);
+    let target = ledger.view(&crate::materialize::checkpoint::Follow::Signed);
     let history = ledger.history();
     proof { history.head_set_facts(); history.admission_facts(); }
     let captured = history.ancestry(target.heads(),target.write_permissions()).unwrap();

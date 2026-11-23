@@ -1,14 +1,14 @@
 //! Consumers of the actual full decoder and concrete reconstruction/envelope
 //! witnesses. Format metadata remains unauthenticated at this interface.
 use vstd::prelude::*;
-use crate::{wire_header as code,wire_header_model as hm,bundle_meta::{BundleMeta,Limits},reader::Reader,author::Author,commit_hash::CommitHash,member_shape::ParentRef,api_error::Error};
+use crate::{wire::header as code,wire::header_model as hm,meta::{BundleMeta,Limits},wire::reader::Reader,author::Author,commit_hash::CommitHash,meta::ParentRef,error::Error};
 verus! {
 broadcast use {vstd::seq::group_seq_lemmas,vstd::seq_lib::group_seq_properties};
 pub(crate) fn decode_well_formed_bytes(bytes: &[u8],expected: &[u8],limits: &Limits,data: Ghost<hm::Metadata>) -> (out: BundleMeta)
     requires u32::MAX as int+10 <= usize::MAX || limits.max_header_bytes <= usize::MAX-10,
         hm::decode(bytes@,expected@,*limits) == Ok(data@),
-    ensures code::metadata(&out) == data@,out.members.len() > 0,crate::member_shape::links_valid(out.members@),
-        crate::member_shape::parent_count(out.members@,out.members.len() as nat) <= limits.max_parents,
+    ensures code::metadata(&out) == data@,out.members.len() > 0,crate::meta::links_valid(out.members@),
+        crate::meta::parent_count(out.members@,out.members.len() as nat) <= limits.max_parents,
         forall|j: int| 0 <= j < out.evidence.len() ==> out.evidence@[j].member < out.members.len(),
 {
     let result=code::decode_header(bytes,expected,limits);assert(result is Ok);result.unwrap()
@@ -16,11 +16,11 @@ pub(crate) fn decode_well_formed_bytes(bytes: &[u8],expected: &[u8],limits: &Lim
 proof fn small_number(bytes: Seq<u8>,value: u8)
     requires bytes.len() > 0,bytes[0] == value,value < 128,
     ensures hm::number(bytes) == Ok((value as usize,bytes.skip(1))),
-        crate::wire_primitives::unsigned_model(bytes) == Some((1,value as u64)),
+        crate::wire::primitives::unsigned_model(bytes) == Some((1,value as u64)),
 {
-    reveal_with_fuel(crate::wire_primitives::groups,2);
+    reveal_with_fuel(crate::wire::primitives::groups,2);
     assert((0u64 | (((value & 127) as u64) << 0)) == value as u64) by(bit_vector) requires value < 128;
-    assert(crate::wire_primitives::unsigned_encoding(bytes,1));crate::wire_primitives::unsigned_result(bytes,1);
+    assert(crate::wire::primitives::unsigned_encoding(bytes,1));crate::wire::primitives::unsigned_result(bytes,1);
 }
 fn limits() -> (out: Limits)
     ensures out.max_header_bytes == 128,out.max_members == 2,out.max_parents == 8,out.max_signatures == 2,out.max_boundaries == 2,
@@ -30,11 +30,11 @@ pub(crate) fn real_envelope_wrong_format_precedes_missing_head() {
     proof {
         reveal(hm::decode);reveal(hm::prefix); reveal(hm::prefix_fields);reveal(hm::envelope);
         small_number(bytes@.skip(5),3);small_number(bytes@.skip(7),1);
-        assert(bytes@.take(5) =~= crate::wire_primitives::magic());
+        assert(bytes@.take(5) =~= crate::wire::primitives::magic());
         assert(bytes@.subrange(8,9) =~= seq![120u8]);
         vstd::utf8::partial_valid_utf8_extend_ascii_block(seq![120u8],0,1);
         assert(vstd::utf8::valid_utf8(seq![120u8]));
-        assert(crate::wire_primitives::header_model(bytes@,128nat) == Ok(Some(9int)));
+        assert(crate::wire::primitives::header_model(bytes@,128nat) == Ok(Some(9int)));
         assert(bytes@.skip(6).take(1) =~= seq![0u8]);
         assert(bytes@.skip(7).subrange(1,2) =~= seq![120u8]);assert(bytes@.skip(7).skip(2) =~= Seq::<u8>::empty());
         assert(bytes@.skip(5).skip(1) =~= bytes@.skip(6));assert(bytes@.skip(6).skip(1) =~= bytes@.skip(7));

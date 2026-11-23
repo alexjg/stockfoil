@@ -1,7 +1,7 @@
 //! S1 and S4 for the ordinary cursor-based export path. The cursor carries
 //! only identities; installation of the acknowledged members is a premise.
-use crate::{commit_hash::CommitHash, export_cursor::{ExportCursor,item_view}, export_item::{ExportItem,reconstruction_same_shape},
-    export_plan::ExportPlan, history::History, history_data::ItemId, replay_delta, replay_export,
+use crate::{commit_hash::CommitHash, history::export_cursor::{ExportCursor,item_view}, history::export_item::{ExportItem,reconstruction_same_shape},
+    history::export_plan::ExportPlan, history::History, history::data::ItemId, history::replay_delta, history::replay_export,
     roundtrip_export::hashes, sync_snapshot};
 use vstd::prelude::*;
 
@@ -23,7 +23,7 @@ proof fn actual_delta_items(source: &History, plan: &ExportPlan, items: Seq<Expo
 {
     plan.capture_views();
     assert forall|i:int| #![trigger items[i]] 0 <= i < items.len() implies
-        crate::export_item::reconstructed(source,&*plan.added@[i],&items[i]) by {
+        crate::history::export_item::reconstructed(source,&*plan.added@[i],&items[i]) by {
         source.export_item_facts(plan,i as usize,&items[i]);
     }
 }
@@ -84,7 +84,7 @@ pub(crate) proof fn export_delta_supplies_schedule(source: &History, initial: &H
         assert(order[i] == i && plan.added@[i] == full.added@[k]);
         reconstruction_same_shape(source,&*full.added@[k],&items[i],&full_items[k]);
         assert(replay_export::needs(&full_items[k]).contains(h));
-        let earlier = choose|j:int| 0 <= j < k && crate::replay_schedule::member_hashes(&full_items[j]).contains(h);
+        let earlier = choose|j:int| 0 <= j < k && crate::history::replay_schedule::member_hashes(&full_items[j]).contains(h);
         assert(hashes(&full_items[earlier]).to_set().contains(h));
         match slot_disposition(source,initial,&full,cursor,plan,slots,items,full_items,earlier) {
             None => { assert(initial.admitted_hashes().contains(h)); },
@@ -122,7 +122,7 @@ pub(crate) proof fn installed_delta_includes_graph(source: &History, receiver: &
 #[verifier::spinoff_prover]
 pub(crate) proof fn complete_replay_cursor_has_no_delta(source: &History, before: &ExportCursor,
     plan: &ExportPlan, acknowledged: &ExportPlan, persisted: &ExportCursor,
-    latest: &History, next: &ExportPlan, replay_ids: ISet<crate::export_cursor::CursorItem>)
+    latest: &History, next: &ExportPlan, replay_ids: ISet<crate::history::export_cursor::CursorItem>)
     requires source.export_delta(before,plan), acknowledged.same_snapshot(plan),
         acknowledged.acknowledgement_flags().len() == acknowledged.added_ids().len(),
         forall|i:int| 0 <= i < acknowledged.acknowledgement_flags().len() ==> #[trigger] acknowledged.acknowledgement_flags()[i],
@@ -142,7 +142,7 @@ pub(crate) proof fn complete_replay_cursor_has_no_delta(source: &History, before
     for_ids_empty(next.retired_ids());
 }
 
-proof fn for_ids_empty(ids: Seq<crate::export_cursor::CursorItem>)
+proof fn for_ids_empty(ids: Seq<crate::history::export_cursor::CursorItem>)
     requires ids.to_set().to_iset().is_empty(),
     ensures ids.len() == 0,
 {

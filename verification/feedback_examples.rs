@@ -1,8 +1,8 @@
 //! Real report admission, source-to-token composition and durable rejection updates.
 use vstd::prelude::*;
-use crate::{api_error::Error, batch_protocol::{Batch, Protocol}, checkpoint::Checkpoint,
-    history::History, materialization_feedback::{self as feedback, Applied, Pending, Validated, Rejection},
-    materialization_source::Source, materialization_events, commit_hash::CommitHash};
+use crate::{error::Error, materialize::batch::{Batch, Protocol}, materialize::checkpoint::Checkpoint,
+    history::History, materialize::feedback::{self as feedback, Applied, Pending, Validated, Rejection},
+    materialize::source::Source, materialize::events as materialization_events, commit_hash::CommitHash};
 
 verus! {
 
@@ -50,7 +50,7 @@ pub(crate) fn source_to_report(history: &History, source: &mut Source, checkpoin
 {
     let emitted = source.advance(history, budget)?;
     let (events, summary) = materialization_events::translate(history, checkpoint, &emitted.records, emitted.reset);
-    let ghost expected_delivered = materialization_events::deliveries(crate::batch_protocol::event_views(events@));
+    let ghost expected_delivered = materialization_events::deliveries(crate::materialize::batch::event_views(events@));
     let next = source.checkpoint(checkpoint).unwrap();
     let pending = Pending::new(next, summary);
     assert(pending.delivered@ == expected_delivered);
@@ -73,7 +73,7 @@ pub(crate) fn source_to_report(history: &History, source: &mut Source, checkpoin
 pub(crate) fn nonempty_dedup_and_rejection_merge() {
     let hash = CommitHash([3; 32]);
     let mut history = History::new();
-    let mut topology = crate::topology::Topology::new();
+    let mut topology = crate::history::topology::Topology::new();
     let _node = crate::topology_examples::add(&mut topology, hash, crate::author::Author([1; 32]), &vec![]);
     history.topology = topology;
     proof { history.representation(); }

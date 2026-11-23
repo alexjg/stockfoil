@@ -1,7 +1,7 @@
 //! Actual public streaming and commit callers under the approved library boundary.
 use vstd::prelude::*;
-use crate::{api_error::Error, author::Author, commit_builder::{CommitBuilder,identity}, commit_hash::CommitHash,
-    document::Document, draft::Draft, history::History, ledger::Ledger, publication::Prepared,
+use crate::{error::Error, author::Author, history::commit_builder::{CommitBuilder,identity}, commit_hash::CommitHash,
+    document::Document, ledger::Draft, history::History, ledger::Ledger, history::publication::Prepared,
     write_permissions::WritePermissions};
 use std::sync::Arc;
 verus! {
@@ -22,7 +22,7 @@ pub(crate) fn chunking_and_clone(history:&History,author:Author,parents:Vec<Comm
     }
 }
 
-pub(crate) fn public_default_builder<O,Q>(ledger:&Ledger<O,Q>) {
+pub(crate) fn public_default_builder(ledger:&Ledger) {
     let result = ledger.begin_commit(None);
     proof { ledger.builder_facts(None,result); }
     assert(result is Ok);
@@ -30,13 +30,13 @@ pub(crate) fn public_default_builder<O,Q>(ledger:&Ledger<O,Q>) {
     assert(builder.parents_view().to_set() == ledger.history_view().delivered_heads_set());
 }
 
-pub(crate) fn constructed_document_commit(author:Author,canonical:Vec<u8>) {
+pub(crate) fn constructed_document_commit(format:crate::meta::FormatId,author:Author,canonical:Vec<u8>) {
     let history = History::new();
     proof { history.empty_facts(); history.representation(); }
-    let ledger = Ledger { history,author,permissions:WritePermissions::default(),options:(),queue:(),policy_epoch:0 };
+    let ledger = Ledger { history,author,permissions:WritePermissions::default(),options:crate::admission::ReceiveOptions::new(format),queue:crate::queue::Queue::new(),policy_epoch:0 };
     proof { ledger.representation(); ledger.author_facts(); }
-    let mut document = Document { ledger,codec:(),storage: crate::document_stage::DocumentStorage::new() };
-    let bytes = crate::stdlib::share_bytes(canonical);
+    let mut document = Document { ledger,codec:(),storage: crate::document::stage::DocumentStorage::new() };
+    let bytes = crate::trusted::stdlib::share_bytes(canonical);
     let parents = Some(Vec::new());
     let ghost before = document;
     let out = document.commit(bytes,parents);
@@ -54,7 +54,7 @@ pub(crate) fn constructed_document_commit(author:Author,canonical:Vec<u8>) {
         let id = choose|id:u64| document.stored_for_publication(&before,&prepared,bytes,id)
             && document.ledger.commit_outcome(&before.ledger,&prepared,id,out);
         document.ledger.commit_facts(&before.ledger,&prepared,id,out);
-        let published = choose|p:Result<crate::publication::Delivered,Error>| document.ledger.history.publish_outcome(&before.ledger.history,&prepared,id,p)
+        let published = choose|p:Result<crate::history::publication::Delivered,Error>| document.ledger.history.publish_outcome(&before.ledger.history,&prepared,id,p)
             && match p { Err(e) => out == Err(e), Ok(_) => out matches Ok(d) && d.hash == prepared.hash && d.author == prepared.author && d.parents@ == prepared.parents@ };
         document.ledger.history.publish_facts(&before.ledger.history,&prepared,id,published);
         assert(published is Ok);

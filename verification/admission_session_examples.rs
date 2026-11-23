@@ -1,7 +1,7 @@
 //! Actual receive-coordinator consumers. No assumed host verification,
 //! readiness/placement result or successful History publication callback.
 use vstd::prelude::*;
-use crate::{admission_session::{AdmissionSession,Next},admission_io::{Ticket,Reply,ReplyError,Kind},bundle_meta::Limits,admission_session_refinement as model,verifier_stream_refinement as stream};
+use crate::{admission::session::{AdmissionSession,Next},admission::io::{Ticket,Reply,ReplyError,Kind},meta::Limits,admission_session_refinement as model,verifier_stream_refinement as stream};
 verus! {
 fn limits() -> (out: Limits)
     ensures model::resource_limits(out),out.max_header_bytes == 128,
@@ -51,7 +51,7 @@ pub(crate) fn actual_next_exports_only_parsed_and_byte_verified_data(session: &m
             proof {session.gate_facts();session.source_facts();}
             let verified=session.verified().unwrap();
             assert(stream::completed(&**verified,*session.metadata().unwrap(),session.canonical_members()));
-            assert(crate::wire_header_model::decode(session.header_bytes().unwrap(),session.expected_bytes(),session.limits_view()) == Ok(crate::wire_header::metadata(&*session.metadata().unwrap())));
+            assert(crate::wire::header_model::decode(session.header_bytes().unwrap(),session.expected_bytes(),session.limits_view()) == Ok(crate::wire::header::metadata(&*session.metadata().unwrap())));
         },
         _=>{},
     }
@@ -74,24 +74,24 @@ pub(crate) fn failed_session_next_is_absorbing(session: &mut AdmissionSession,ex
 /// Continue a bind after intervening, verified History changes. The host
 /// supplies only the ticket and handles, not a second placement verdict.
 #[verifier::spinoff_prover]
-pub(crate) fn resume_bound<'a>(driver: &'a mut crate::admission_driver::AdmissionDriver,
-    history: &mut crate::history::History, expected: &[u8], ticket: crate::admission_io::Ticket,
-    ids: &[u64]) -> (out: Option<crate::admission_session::Next<'a>>)
+pub(crate) fn resume_bound<'a>(driver: &'a mut crate::admission::driver::AdmissionDriver,
+    history: &mut crate::history::History, expected: &[u8], ticket: crate::admission::io::Ticket,
+    ids: &[u64]) -> (out: Option<crate::admission::session::Next<'a>>)
     requires old(driver).coherent(), old(driver).session_view().is_bind(),
         old(driver).session_view().resources(), expected@ == old(driver).session_view().expected_bytes(),
-        crate::admission_driver::observations_followed(old(driver), old(history)),
+        crate::admission::driver::observations_followed(old(driver), old(history)),
         old(history).draft_admission_ready(), old(driver).history_identity() == old(history).history_id(),
         {
             let value = old(driver).session_view().verified_view().unwrap();
-            &&& crate::received_readiness::resource(old(history), &*value)
-            &&& crate::received_publication::handoff_draft_headroom(old(history), value.meta.members@)
+            &&& crate::history::received_readiness::resource(old(history), &*value)
+            &&& crate::history::received_publication::handoff_draft_headroom(old(history), value.meta.members@)
         },
     ensures final(driver).coherent(), final(history).receive_progress_from(old(history)),
         out is None ==> *final(history) == *old(history),
 {
     let ghost before = *driver;
     proof { history.receive_progress_reflexive(); }
-    if driver.reply(ticket, crate::admission_io::Reply::Bound(ids)).is_ok() {
+    if driver.reply(ticket, crate::admission::io::Reply::Bound(ids)).is_ok() {
         proof {
             assert(driver.session_view().is_publish());
             assert(driver.session_view().payload_view() == ids@);

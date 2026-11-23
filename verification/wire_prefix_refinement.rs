@@ -1,7 +1,7 @@
 //! Wire-v1 primitive meaning and prefix-extension facts, independently of
 //! unverified metadata/column reconstruction and authenticated publication.
 use vstd::prelude::*;
-use crate::wire_primitives::*;
+use crate::wire::primitives::*;
 verus! {
 broadcast use {vstd::seq::group_seq_lemmas,vstd::seq_lib::group_seq_properties};
 pub(crate) proof fn groups_prefix(a: Seq<u8>,b: Seq<u8>,n: nat)

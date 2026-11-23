@@ -1,8 +1,8 @@
 //! Consumers of the actual metadata codecs: arbitrary values, suffixes and malformed input.
 use vstd::prelude::*;
-use crate::{commit_hash::CommitHash, reader::{Reader, prefix_count, fits_count},
-    metadata_encoding::{encode_u64, encode_hashes, hash_layout, u64_roundtrip},
-    permission_codec::{encode_permission, decode_permission, read_bool},
+use crate::{commit_hash::CommitHash, wire::reader::{Reader, prefix_count, fits_count},
+    wire::metadata_encoding::{encode_u64, encode_hashes, hash_layout, u64_roundtrip},
+    wire::permission_codec::{encode_permission, decode_permission, read_bool},
     write_permission::WritePermission};
 
 verus! {

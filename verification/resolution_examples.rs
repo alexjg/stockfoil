@@ -1,14 +1,14 @@
 //! Checked callers compose public planning with the actual byte-resolution path.
 use vstd::prelude::*;
 use std::{sync::Arc, collections::HashMap};
-use crate::{batch_protocol::{Batch, Event, EventView, Protocol}, document::Document,
-    ledger::Ledger, materialization_driver::Materialization, materialization_events::activation,
-    commit_hash::CommitHash, author::Author, payload_resolution::mapped};
+use crate::{materialize::batch::{Batch, Event, EventView, Protocol}, document::Document,
+    ledger::Ledger, materialize::Materialization, materialize::events::activation,
+    commit_hash::CommitHash, author::Author, materialize::batch::mapped};
 
 verus! {
 
 /// Resolution cannot activate anything that was inactive in the planned batch.
-pub(crate) fn plan_resolve<C, O, Q>(document: &Document<C, O, Q>, driver: &mut Materialization, budget: usize) {
+pub(crate) fn plan_resolve<C>(document: &Document<C>, driver: &mut Materialization, budget: usize) {
     let ghost before = *driver;
     let ledger = document.ledger();
     let result = driver.plan(ledger, budget);
@@ -22,7 +22,7 @@ pub(crate) fn plan_resolve<C, O, Q>(document: &Document<C, O, Q>, driver: &mut M
                 activation(#[trigger] events[i].view()) == activation(batch.events_view()[i]) by {}
             assert forall|i: int| 0 <= i < events.len() && activation(events[i].view()) is Some implies
                 driver.source.unwrap().after_members().contains(activation(#[trigger] events[i].view()).unwrap())
-                && !crate::materialization_events::rejected(&before.checkpoint, &document.ledger_view().history_view(), activation(events[i].view()).unwrap()) by {
+                && !crate::materialize::events::rejected(&before.checkpoint, &document.ledger_view().history_view(), activation(events[i].view()).unwrap()) by {
                 assert(activation(events[i].view()) == activation(batch.events_view()[i]));
             }
         }
@@ -30,8 +30,8 @@ pub(crate) fn plan_resolve<C, O, Q>(document: &Document<C, O, Q>, driver: &mut M
 }
 
 /// A real nonempty payload table and a real issued token, including a hidden delivery.
-pub(crate) fn mixed_bytes<O, Q>(ledger: Ledger<O, Q>, bytes: Arc<[u8]>) {
-    let document = Document { ledger, codec: (), storage: crate::document_stage::DocumentStorage { payloads: vec![bytes.clone()], index: HashMap::new(), staged: crate::document_stage::StageTable::new() } };
+pub(crate) fn mixed_bytes(ledger: Ledger, bytes: Arc<[u8]>) {
+    let document = Document { ledger, codec: (), storage: crate::document::stage::DocumentStorage { payloads: vec![bytes.clone()], index: HashMap::new(), staged: crate::document::stage::StageTable::new() } };
     let hash = CommitHash([1; 32]); let parent = CommitHash([2; 32]); let author = Author([3; 32]);
     let input = vec![Event::Reset,
         Event::Deliver { hash, author, parents: vec![parent], payload: 0, active: false },
@@ -58,15 +58,15 @@ pub(crate) fn mixed_bytes<O, Q>(ledger: Ledger<O, Q>, bytes: Arc<[u8]>) {
     assert(consumed is Ok);
 }
 
-pub(crate) fn missing_bytes<O, Q>(ledger: Ledger<O, Q>) {
-    let document = Document { ledger, codec: (), storage: crate::document_stage::DocumentStorage::new() };
+pub(crate) fn missing_bytes(ledger: Ledger) {
+    let document = Document { ledger, codec: (), storage: crate::document::stage::DocumentStorage::new() };
     let mut protocol = Protocol::new();
     let issued = protocol.install((), vec![Event::Reset, Event::Payload { hash: CommitHash([4; 32]), payload: u64::MAX }]);
     assert(issued is Ok);
     let batch = issued.unwrap();
     proof { document.representation(); }
     let resolved = document.resolve_batch(&batch);
-    assert(crate::payload_resolution::payload(batch.events_view()[1]) == Some(u64::MAX));
+    assert(crate::materialize::batch::payload(batch.events_view()[1]) == Some(u64::MAX));
     assert(!document.resolvable(batch.events_view()));
     assert(resolved is Err && resolved->Err_0 is Storage);
     assert(protocol.accepts(&batch));

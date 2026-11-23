@@ -1,7 +1,7 @@
 //! Checked consumer of a snapshot across history progress. Admission and
 //! compaction may update the live inventory before the owner encodes the item.
-use crate::{api_error::Error, export_cursor::ExportCursor, export_item::ExportItem,
-    export_plan::ExportPlan, history::History};
+use crate::{error::Error, history::export_cursor::ExportCursor, history::export_item::ExportItem,
+    history::export_plan::ExportPlan, history::History};
 use vstd::prelude::*;
 
 verus! {

@@ -33,7 +33,7 @@
 //! [`BlobMeta`], and pass that metadata to [`describe`]. No blob bytes are needed
 //! by the conversion itself.
 
-use crate::verified::export_metadata::{Description, describe as project, id_bytes};
+use crate::history::export_metadata::{Description, describe as project, id_bytes};
 use crate::{CommitHash, ExportedItem};
 use sedimentree_core::{
     blob::BlobMeta,

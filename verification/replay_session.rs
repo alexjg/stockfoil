@@ -1,9 +1,9 @@
 //! Feedback publication, in-place captured restart, and finite live sessions.
 use vstd::prelude::*;
-use crate::{batch_protocol::{Batch,EventView}, checkpoint::Checkpoint, commit_hash::CommitHash,
-    history::History, history_equivalence as eq, ledger::Ledger, materialization_driver::{self,Materialization},
-    materialization_feedback::{self as feedback,Applied,Pending}, materialization_complete as complete,
-    materialization_invariants::{self as invariants,staged}, materialization_source::{self as source,Source},
+use crate::{materialize::batch::{Batch,EventView}, materialize::checkpoint::Checkpoint, commit_hash::CommitHash,
+    history::History, history_equivalence as eq, ledger::Ledger, materialize::{self as materialization_driver,Materialization},
+    materialize::feedback::{self as feedback,Applied,Pending}, materialize::complete as complete,
+    materialize::invariants::{self as invariants,staged}, materialize::source::{self as source,Source},
     replay_plan::{self,same_counts,observations,payload_bound},replay_feedback as reports,replay_live as live};
 
 verus! {
@@ -25,7 +25,7 @@ pub(crate) open spec fn pending_data(driver: &Materialization,history: &History)
     &&& driver.protocol.pending_value() is Some && known_rejections(history,&p.next)
     &&& p.delivered@.subset_of(history.read_state().hashes.dom())
     &&& p.next.rejected_view().dom().difference(driver.checkpoint.rejected_view().dom()).subset_of(p.delivered@)
-    &&& crate::materialization_events::deliveries(driver.protocol.pending_events()).subset_of(p.delivered@)
+    &&& crate::materialize::events::deliveries(driver.protocol.pending_events()).subset_of(p.delivered@)
 }
 pub(crate) open spec fn settled(driver: &Materialization,history: &History) -> bool {
     &&& driver.source_consistent() && driver.checkpoint_consistent() && driver.counters_consistent()
@@ -80,7 +80,7 @@ proof fn staged_binding(history: &History,s: &Source,cp: &Checkpoint,restart: bo
 }
 
 /// Recover metadata of the actual chosen source, whether retained or recompiled.
-pub(crate) proof fn planned_data<O,Q>(driver: &Materialization,before: &Materialization,ledger: &Ledger<O,Q>,batch: &Batch,budget: usize)
+pub(crate) proof fn planned_data(driver: &Materialization,before: &Materialization,ledger: &Ledger,batch: &Batch,budget: usize)
     requires driver.plan_outcome(before,ledger,budget,Ok(Some(*batch))),driver.plan_errors(before,ledger,budget,Ok(Some(*batch))),
         driver.source_consistent() && driver.checkpoint_consistent() && driver.counters_consistent(),
         materialization_driver::binding_known(&ledger.history_view(),&before.checkpoint),
@@ -88,17 +88,17 @@ pub(crate) proof fn planned_data<O,Q>(driver: &Materialization,before: &Material
     ensures pending_data(driver,&ledger.history_view()),
 {
     driver.plan_facts(before,ledger,budget,Ok(Some(*batch)));
-    let (origin,records) = choose|s: Source,r: Seq<crate::change_plan::Change>|
+    let (origin,records) = choose|s: Source,r: Seq<crate::history::change_plan::Change>|
         driver.issued_from(before,&ledger.history_view(),&ledger.permissions_view(),budget,batch,s,r);
     if before.source is None || before.source.unwrap().finished() {
-        let input = choose|i: crate::materialization_start::Inputs| i.matches(&ledger.history_view(),&before.checkpoint,&ledger.permissions_view(),before.supports_visibility_changes)
+        let input = choose|i: crate::materialize::start::Inputs| i.matches(&ledger.history_view(),&before.checkpoint,&ledger.permissions_view(),before.supports_visibility_changes)
             && i.started(&ledger.history_view(),&origin);
         source::same_request(&ledger.history_view(),&input.base,&origin.base(),&input.target,&origin.target(),input.delivery@);
     } else { assert(origin == before.source.unwrap()); }
     source::same_request(&ledger.history_view(),&origin.base(),&driver.source.unwrap().base(),&origin.target(),&driver.source.unwrap().target(),origin.delivery());
     invariants::translated_inventory(&ledger.history_view(),&before.checkpoint,records,origin.reset_pending());
-    assert forall|h: CommitHash| crate::change_plan::hashes(records).to_set().contains(h) implies ledger.history_view().known(h) by {
-        let i = choose|i: int| 0 <= i < records.len() && crate::change_plan::hashes(records)[i] == h;
+    assert forall|h: CommitHash| crate::history::change_plan::hashes(records).to_set().contains(h) implies ledger.history_view().known(h) by {
+        let i = choose|i: int| 0 <= i < records.len() && crate::history::change_plan::hashes(records)[i] == h;
         assert(records[i].hash == h);
     }
     assert(driver.protocol.pending_value().unwrap().next.rejected_view().dom().difference(driver.checkpoint.rejected_view().dom()) =~= Set::<CommitHash>::empty());
@@ -110,30 +110,30 @@ proof fn round_data(history: &History,before: &Materialization,report: &Applied,
         complete::round(&before.protocol.pending_value().unwrap(),&before.checkpoint,before.source,history,report,before.supports_visibility_changes,n,e,cp),
     ensures known_rejections(history,&n.next),n.delivered@.subset_of(history.read_state().hashes.dom()),
         n.next.rejected_view().dom().difference(before.checkpoint.rejected_view().dom()).subset_of(n.delivered@),
-        crate::materialization_events::deliveries(e).is_empty(),
+        crate::materialize::events::deliveries(e).is_empty(),
 {
     let p = before.protocol.pending_value().unwrap();
     merged_known(history,p.next.rejected_view(),report);
     assert(n.next.rejected_view().dom().difference(before.checkpoint.rejected_view().dom()).subset_of(n.delivered@));
-    let affected = crate::materialization_corrections::affected(history,cp,p.corrected@,p.active@);
+    let affected = crate::materialize::corrections::affected(history,cp,p.corrected@,p.active@);
     if !before.supports_visibility_changes && affected.len() > 0 {
-        reveal_with_fuel(crate::materialization_events::deliveries,2);
+        reveal_with_fuel(crate::materialize::events::deliveries,2);
     } else {
-        no_deliveries(affected,crate::materialization_corrections::payload_hashes(e),history);
+        no_deliveries(affected,crate::materialize::corrections::payload_hashes(e),history);
     }
 }
 proof fn no_deliveries(retracted: Seq<CommitHash>,wanted: Seq<CommitHash>,history: &History)
-    ensures crate::materialization_events::deliveries(crate::materialization_corrections::retractions(retracted)+crate::materialization_corrections::payload_events(history,wanted)).is_empty(),
+    ensures crate::materialize::events::deliveries(crate::materialize::corrections::retractions(retracted)+crate::materialize::corrections::payload_events(history,wanted)).is_empty(),
     decreases wanted.len(),retracted.len(),
 {
     if wanted.len() > 0 {
         no_deliveries(retracted,wanted.drop_last(),history);
-        assert((crate::materialization_corrections::retractions(retracted)+crate::materialization_corrections::payload_events(history,wanted)).drop_last() =~=
-            crate::materialization_corrections::retractions(retracted)+crate::materialization_corrections::payload_events(history,wanted.drop_last()));
+        assert((crate::materialize::corrections::retractions(retracted)+crate::materialize::corrections::payload_events(history,wanted)).drop_last() =~=
+            crate::materialize::corrections::retractions(retracted)+crate::materialize::corrections::payload_events(history,wanted.drop_last()));
     } else if retracted.len() > 0 {
         no_deliveries(retracted.drop_last(),wanted,history);
-        assert((crate::materialization_corrections::retractions(retracted)+crate::materialization_corrections::payload_events(history,wanted)).drop_last() =~=
-            crate::materialization_corrections::retractions(retracted.drop_last())+crate::materialization_corrections::payload_events(history,wanted));
+        assert((crate::materialize::corrections::retractions(retracted)+crate::materialize::corrections::payload_events(history,wanted)).drop_last() =~=
+            crate::materialize::corrections::retractions(retracted.drop_last())+crate::materialize::corrections::payload_events(history,wanted));
     }
 }
 
@@ -153,8 +153,8 @@ proof fn published_data(after: &Materialization,before: &Materialization,history
 
 /// Publish one report and default-acknowledge any corrective token. The same
 /// driver may now plan again, including after Source was cleared by Reset.
-pub(crate) fn publish_pair<OA,QA,OB,QB>(left: &mut Materialization,right: &mut Materialization,
-    a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,x: Batch,y: Batch,rx: Applied,ry: Applied)
+pub(crate) fn publish_pair(left: &mut Materialization,right: &mut Materialization,
+    a: &Ledger,b: &Ledger,x: Batch,y: Batch,rx: Applied,ry: Applied)
     requires eq::compatible(&a.history_view(),&b.history_view()),pending_data(old(left),&a.history_view()),pending_data(old(right),&b.history_view()),
         complete::report_valid(old(left),&a.history_view(),&x,&rx),complete::report_valid(old(right),&b.history_view(),&y,&ry),
         reports::reports_same(&rx,&ry),reports::room(old(left),&rx),reports::room(old(right),&ry),
@@ -217,7 +217,7 @@ proof fn successful_data(after: &Materialization,before: &Materialization,histor
 
 /// A partial checkpoint is resumed in the same driver, including Source=None
 /// after Reset. Reference/count validity, not assumed call success, justifies it.
-pub(crate) fn plan_available<O,Q>(driver: &mut Materialization,ledger: &Ledger<O,Q>,budget: usize) -> (batch: Batch)
+pub(crate) fn plan_available(driver: &mut Materialization,ledger: &Ledger,budget: usize) -> (batch: Batch)
     requires settled(old(driver),&ledger.history_view()),old(driver).checkpoint.progress_view() is Some,
         budget > 0,old(driver).protocol.sequence() < u64::MAX,
     ensures final(driver).plan_outcome(old(driver),ledger,budget,Ok(Some(batch))),
@@ -236,8 +236,8 @@ pub(crate) fn plan_available<O,Q>(driver: &mut Materialization,ledger: &Ledger<O
             if before.source is Some { assert(false); }
             else {
                 let e = result->Err_0;
-                assert(!crate::materialization_start::input_error(&ledger.history_view(),&before.checkpoint,before.supports_visibility_changes,e));
-                let input = choose|i: crate::materialization_start::Inputs| i.matches(&ledger.history_view(),&before.checkpoint,&ledger.permissions_view(),before.supports_visibility_changes)
+                assert(!crate::materialize::start::input_error(&ledger.history_view(),&before.checkpoint,before.supports_visibility_changes,e));
+                let input = choose|i: crate::materialize::start::Inputs| i.matches(&ledger.history_view(),&before.checkpoint,&ledger.permissions_view(),before.supports_visibility_changes)
                     && i.construction_error(&ledger.history_view(),e);
                 replay_plan::copied_request(&ledger.history_view(),&before.checkpoint,&input,&ledger.permissions_view(),before.supports_visibility_changes);
                 assert(false);
@@ -249,8 +249,8 @@ pub(crate) fn plan_available<O,Q>(driver: &mut Materialization,ledger: &Ledger<O
     result.unwrap().unwrap()
 }
 
-pub(crate) fn next_pair<OA,QA,OB,QB>(left: &mut Materialization,right: &mut Materialization,
-    a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,budget: usize) -> (out: (Batch,Batch))
+pub(crate) fn next_pair(left: &mut Materialization,right: &mut Materialization,
+    a: &Ledger,b: &Ledger,budget: usize) -> (out: (Batch,Batch))
     requires eq::compatible(&a.history_view(),&b.history_view()),settled(old(left),&a.history_view()),settled(old(right),&b.history_view()),
         old(left).checkpoint.progress_view() is Some,old(left).checkpoint.same(&old(right).checkpoint),
         reports::sources_same(old(left).source,old(right).source),same_counts(old(left).last,old(right).last),
@@ -284,7 +284,7 @@ pub(crate) fn next_pair<OA,QA,OB,QB>(left: &mut Materialization,right: &mut Mate
 pub(crate) open spec fn space(history: &History,cap: nat) -> bool {
     history.read_state().hashes.dom().len() <= cap && 2*cap <= usize::MAX
 }
-pub(crate) proof fn requested_bound(history: &History,base: &crate::view::MaterializationCursor,target: &crate::view::ViewPoint,delivery: Seq<CommitHash>,cap: nat)
+pub(crate) proof fn requested_bound(history: &History,base: &crate::materialize::view::MaterializationCursor,target: &crate::materialize::view::ViewPoint,delivery: Seq<CommitHash>,cap: nat)
     requires space(history,cap),
     ensures source::requested(history,base,target,delivery).len() <= cap,
 {
@@ -310,7 +310,7 @@ proof fn report_room(driver: &Materialization,history: &History,report: &Applied
     vstd::set_lib::lemma_len_subset(hashes.to_set().difference(p.next.rejected_view().dom()),hashes.to_set());
 }
 
-pub(crate) proof fn planned_quiet<O,Q>(driver: &Materialization,before: &Materialization,ledger: &Ledger<O,Q>,batch: &Batch,budget: usize)
+pub(crate) proof fn planned_quiet(driver: &Materialization,before: &Materialization,ledger: &Ledger,batch: &Batch,budget: usize)
     requires driver.plan_outcome(before,ledger,budget,Ok(Some(*batch))),driver.plan_errors(before,ledger,budget,Ok(Some(*batch))),
     ensures reports::quiet(driver,&ledger.history_view()),
 {
@@ -332,16 +332,16 @@ pub(crate) open spec fn capture_frame(driver: &Materialization,capture: &Checkpo
             || (driver.checkpoint.cursor_view().target_view().same(&saved.target) && driver.checkpoint.cursor_view().delivery_view() == saved.delivery_heads@),
     }
 }
-proof fn planned_capture<O,Q>(after: &Materialization,before: &Materialization,ledger: &Ledger<O,Q>,batch: &Batch,budget: usize,capture: &Checkpoint)
+proof fn planned_capture(after: &Materialization,before: &Materialization,ledger: &Ledger,batch: &Batch,budget: usize,capture: &Checkpoint)
     requires after.plan_outcome(before,ledger,budget,Ok(Some(*batch))),after.plan_errors(before,ledger,budget,Ok(Some(*batch))),
         capture_frame(before,capture),before.checkpoint.progress_view() is Some,
     ensures capture_frame(after,capture),
 {
     after.plan_facts(before,ledger,budget,Ok(Some(*batch)));
-    let (origin,records) = choose|s: Source,r: Seq<crate::change_plan::Change>| after.issued_from(before,&ledger.history_view(),&ledger.permissions_view(),budget,batch,s,r);
+    let (origin,records) = choose|s: Source,r: Seq<crate::history::change_plan::Change>| after.issued_from(before,&ledger.history_view(),&ledger.permissions_view(),budget,batch,s,r);
     if before.source is Some && !before.source.unwrap().finished() { assert(origin == before.source.unwrap()); }
     else {
-        let input = choose|i: crate::materialization_start::Inputs| i.matches(&ledger.history_view(),&before.checkpoint,&ledger.permissions_view(),before.supports_visibility_changes)
+        let input = choose|i: crate::materialize::start::Inputs| i.matches(&ledger.history_view(),&before.checkpoint,&ledger.permissions_view(),before.supports_visibility_changes)
             && i.started(&ledger.history_view(),&origin);
     }
 }
@@ -351,7 +351,7 @@ proof fn published_capture(after: &Materialization,before: &Materialization,capt
         after.source is Some ==> after.source == before.source,
     ensures capture_frame(after,capture),
 { Materialization::checkpoint_consistency_definition(); }
-proof fn completed_capture<O,Q>(after: &Materialization,before: &Materialization,ledger: &Ledger<O,Q>,batch: &Batch,report: &Applied,out: Option<Batch>,capture: &Checkpoint)
+proof fn completed_capture(after: &Materialization,before: &Materialization,ledger: &Ledger,batch: &Batch,report: &Applied,out: Option<Batch>,capture: &Checkpoint)
     requires capture_frame(before,capture),before.source is Some,
         after.completion_outcome(before,ledger,batch,report,Ok(out)),after.completion_errors(before,ledger,batch,report,Ok(out)),
         out is None ==> after.completed_checkpoint_matches(before),
@@ -391,7 +391,7 @@ pub(crate) open spec fn paired(s: &Session,a: &History,b: &History) -> bool {
     }
 }
 
-pub(crate) fn initialize<OA,QA,OB,QB>(a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,checkpoint: &Checkpoint,supports: bool,budget: usize) -> (out: Session)
+pub(crate) fn initialize(a: &Ledger,b: &Ledger,checkpoint: &Checkpoint,supports: bool,budget: usize) -> (out: Session)
     requires eq::compatible(&a.history_view(),&b.history_view()),replay_plan::resumable(&a.history_view(),checkpoint),replay_plan::resumable(&b.history_view(),checkpoint),budget > 0,
     ensures paired(&out,&a.history_view(),&b.history_view()),out.pending is Some,out.left.protocol.sequence() == 1,out.capture@ == *checkpoint,
 {
@@ -414,7 +414,7 @@ pub(crate) fn initialize<OA,QA,OB,QB>(a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,checkp
 
 /// One arbitrary valid report may publish, return corrections, or stage Reset.
 /// This transition is closed over the session relation and can be repeated.
-pub(crate) fn report_step<OA,QA,OB,QB>(s: &mut Session,a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,rx: Applied,ry: Applied,Ghost(cap): Ghost<nat>)
+pub(crate) fn report_step(s: &mut Session,a: &Ledger,b: &Ledger,rx: Applied,ry: Applied,Ghost(cap): Ghost<nat>)
     requires paired(old(s),&a.history_view(),&b.history_view()),old(s).pending is Some,
         eq::compatible(&a.history_view(),&b.history_view()),space(&a.history_view(),cap),space(&b.history_view(),cap),
         complete::report_valid(&old(s).left,&a.history_view(),&old(s).pending.unwrap().0,&rx),
@@ -441,7 +441,7 @@ pub(crate) fn report_step<OA,QA,OB,QB>(s: &mut Session,a: &Ledger<OA,QA>,b: &Led
     s.pending = match (next_x,next_y) { (Some(x),Some(y)) => Some((x,y)),(None,None) => None,_ => {assert(false); None} };
 }
 
-pub(crate) fn plan_step<OA,QA,OB,QB>(s: &mut Session,a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,budget: usize)
+pub(crate) fn plan_step(s: &mut Session,a: &Ledger,b: &Ledger,budget: usize)
     requires paired(old(s),&a.history_view(),&b.history_view()),old(s).pending is None,
         old(s).left.checkpoint.progress_view() is Some,old(s).left.protocol.sequence() < u64::MAX,
         eq::compatible(&a.history_view(),&b.history_view()),budget > 0,
@@ -460,7 +460,7 @@ pub(crate) fn plan_step<OA,QA,OB,QB>(s: &mut Session,a: &Ledger<OA,QA>,b: &Ledge
     s.pending = Some((x,y));
 }
 
-pub(crate) fn flush<OA,QA,OB,QB>(s: &mut Session,a: &Ledger<OA,QA>,b: &Ledger<OB,QB>)
+pub(crate) fn flush(s: &mut Session,a: &Ledger,b: &Ledger)
     requires paired(old(s),&a.history_view(),&b.history_view()),old(s).pending is Some,
     ensures paired(final(s),&a.history_view(),&b.history_view()),final(s).pending is None,
         final(s).left.protocol.sequence() == old(s).left.protocol.sequence(),
@@ -501,7 +501,7 @@ impl ReportSource for Defaults {
 
 proof fn delivered_member(events: Seq<EventView<u64>>,index: int)
     requires 0 <= index < events.len(),events[index] is Deliver,
-    ensures crate::materialization_events::deliveries(events).contains(events[index]->Deliver_hash),
+    ensures crate::materialize::events::deliveries(events).contains(events[index]->Deliver_hash),
     decreases events.len(),
 {
     if index < events.len()-1 { delivered_member(events.drop_last(),index); assert(events.drop_last()[index] == events[index]); }
@@ -519,13 +519,13 @@ impl ReportSource for RejectOrRequest {
         let mut i = 0usize;
         while i < events.len()
             invariant i <= events.len(),paired(s,a,b),s.pending is Some,eq::compatible(a,b),
-                crate::batch_protocol::event_views(events@) == batch.events_view(),*batch == s.pending.unwrap().0,
+                crate::materialize::batch::event_views(events@) == batch.events_view(),*batch == s.pending.unwrap().0,
                 rejected is Some ==> s.left.protocol.pending_value().unwrap().delivered@.contains(rejected.unwrap()),
                 wanted is Some ==> a.known(wanted.unwrap()) && b.known(wanted.unwrap()),
             decreases events.len()-i,
         {
             match &events[i] {
-                crate::batch_protocol::Event::Deliver {hash,active,..} => {
+                crate::materialize::batch::Event::Deliver {hash,active,..} => {
                     proof {
                         assert(batch.events_view()[i as int] == events[i as int].view());
                         delivered_member(batch.events_view(),i as int);
@@ -534,7 +534,7 @@ impl ReportSource for RejectOrRequest {
                     if wanted.is_none() { wanted = Some(*hash); }
                     if self.reject_active && *active && rejected.is_none() { rejected = Some(*hash); }
                 },
-                crate::batch_protocol::Event::Payload {hash,..} => {
+                crate::materialize::batch::Event::Payload {hash,..} => {
                     proof {
                         assert(batch.events_view()[i as int] == events[i as int].view());
                         assert(payload_bound(a,batch.events_view()[i as int]));
@@ -593,7 +593,7 @@ pub(crate) proof fn append_events(trace: FeedbackTrace,x: Seq<EventView<u64>>,y:
 /// Arbitrarily many but finitely bounded new reports, interleaved with actual
 /// live plans and follow-ups. Reset can clear Source repeatedly without replacing
 /// the Materialization. Callback termination/effects remain caller obligations.
-pub(crate) fn feedback_prefix<OA,QA,OB,QB,R: ReportSource>(s: &mut Session,a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,
+pub(crate) fn feedback_prefix<R: ReportSource>(s: &mut Session,a: &Ledger,b: &Ledger,
     provider: &mut R,budget: usize,rounds: usize,Ghost(cap): Ghost<nat>) -> (out: Ghost<FeedbackTrace>)
     requires paired(old(s),&a.history_view(),&b.history_view()),old(s).pending is Some,
         eq::compatible(&a.history_view(),&b.history_view()),space(&a.history_view(),cap),space(&b.history_view(),cap),budget > 0,
@@ -659,7 +659,7 @@ proof fn related_capture(x: &Materialization,y: &Materialization,capture: &Check
 /// After a finite feedback prefix, stop introducing feedback, publish its last
 /// token, and finish the capture. A reset is replanned in place, never by
 /// replacing either Materialization with a fresh driver.
-pub(crate) fn finish<OA,QA,OB,QB>(s: &mut Session,a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,budget: usize,Ghost(cap): Ghost<nat>) -> (out: Ghost<FeedbackTrace>)
+pub(crate) fn finish(s: &mut Session,a: &Ledger,b: &Ledger,budget: usize,Ghost(cap): Ghost<nat>) -> (out: Ghost<FeedbackTrace>)
     requires paired(old(s),&a.history_view(),&b.history_view()),budget > 0,
         eq::compatible(&a.history_view(),&b.history_view()),space(&a.history_view(),cap),space(&b.history_view(),cap),
         old(s).left.protocol.sequence()+cap+3 < u64::MAX,
@@ -711,7 +711,7 @@ pub(crate) fn finish<OA,QA,OB,QB>(s: &mut Session,a: &Ledger<OA,QA>,b: &Ledger<O
 /// End-to-end finite-feedback consumer. The provider is called at most `rounds`
 /// times; subsequent follow-ups and remaining source batches use default reports.
 /// It does not claim liveness for an unbounded or nonterminating application.
-pub(crate) fn public_feedback_session<OA,QA,OB,QB,R:ReportSource>(a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,checkpoint: &Checkpoint,
+pub(crate) fn public_feedback_session<R:ReportSource>(a: &Ledger,b: &Ledger,checkpoint: &Checkpoint,
     supports: bool,budget: usize,rounds: usize,provider: &mut R,Ghost(cap): Ghost<nat>) -> (out: (Checkpoint,Checkpoint,Ghost<FeedbackTrace>))
     requires eq::equivalent(&a.history_view(),&b.history_view()),replay_plan::resumable(&a.history_view(),checkpoint),budget > 0,
         space(&a.history_view(),cap),space(&b.history_view(),cap),2*rounds+cap+4 < u64::MAX,
@@ -719,14 +719,14 @@ pub(crate) fn public_feedback_session<OA,QA,OB,QB,R:ReportSource>(a: &Ledger<OA,
         out.0.cursor_view().target_view().same(&checkpoint.progress_view().unwrap().target),
         out.0.cursor_view().delivery_view() == checkpoint.progress_view().unwrap().delivery_heads@,
         out.0.follow_view().same(&checkpoint.follow_view()),trace_valid(out.2@,&a.history_view(),&b.history_view()),
-        forall|tag: int| crate::materialization_events::count(out.2@.left,tag) == crate::materialization_events::count(out.2@.right,tag),
+        forall|tag: int| crate::materialize::events::count(out.2@.left,tag) == crate::materialize::events::count(out.2@.right,tag),
         out.2@.tickets > 0,out.2@.tickets <= 2*rounds+cap+2,
 {
     proof { replay_plan::resumable_same(&a.history_view(),&b.history_view(),checkpoint,checkpoint); }
     public_compatible_session(a,b,checkpoint,supports,budget,rounds,provider,Ghost(cap))
 }
 
-pub(crate) fn public_compatible_session<OA,QA,OB,QB,R:ReportSource>(a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,checkpoint: &Checkpoint,
+pub(crate) fn public_compatible_session<R:ReportSource>(a: &Ledger,b: &Ledger,checkpoint: &Checkpoint,
     supports: bool,budget: usize,rounds: usize,provider: &mut R,Ghost(cap): Ghost<nat>) -> (out: (Checkpoint,Checkpoint,Ghost<FeedbackTrace>))
     requires eq::compatible(&a.history_view(),&b.history_view()),replay_plan::resumable(&a.history_view(),checkpoint),replay_plan::resumable(&b.history_view(),checkpoint),budget > 0,
         space(&a.history_view(),cap),space(&b.history_view(),cap),2*rounds+cap+4 < u64::MAX,
@@ -734,7 +734,7 @@ pub(crate) fn public_compatible_session<OA,QA,OB,QB,R:ReportSource>(a: &Ledger<O
         out.0.cursor_view().target_view().same(&checkpoint.progress_view().unwrap().target),
         out.0.cursor_view().delivery_view() == checkpoint.progress_view().unwrap().delivery_heads@,
         out.0.follow_view().same(&checkpoint.follow_view()),trace_valid(out.2@,&a.history_view(),&b.history_view()),
-        forall|tag: int| crate::materialization_events::count(out.2@.left,tag) == crate::materialization_events::count(out.2@.right,tag),
+        forall|tag: int| crate::materialize::events::count(out.2@.left,tag) == crate::materialize::events::count(out.2@.right,tag),
         out.2@.tickets > 0,out.2@.tickets <= 2*rounds+cap+2,
 {
     let mut session = initialize(a,b,checkpoint,supports,budget);
@@ -748,7 +748,7 @@ pub(crate) fn public_compatible_session<OA,QA,OB,QB,R:ReportSource>(a: &Ledger<O
     assert(prefix@.tickets+tail@.tickets == session.left.protocol.sequence());
     proof {
         let tx = prefix@.left+tail@.left; let ty = prefix@.right+tail@.right;
-        assert forall|tag: int| crate::materialization_events::count(tx,tag) == crate::materialization_events::count(ty,tag) by {
+        assert forall|tag: int| crate::materialize::events::count(tx,tag) == crate::materialize::events::count(ty,tag) by {
             replay_plan::count_same(tx,ty,tag);
         }
     }

@@ -1,7 +1,7 @@
 //! Independent internal-member graph semantics for the production bit propagation.
 //! Input seeds are data, not an assumption that any member is already covered.
 use vstd::prelude::*;
-use crate::{graph::{self,Graph}, member_shape::{MemberShape,links_valid}, coverage_bits::{self,bit_set,parent_prefix}};
+use crate::{graph::{self,Graph}, meta::{MemberShape,links_valid}, admission::coverage_bits::{self,bit_set,parent_prefix}};
 
 verus! {
 pub(crate) open spec fn member_graph(members: Seq<MemberShape>) -> Graph {
@@ -13,7 +13,7 @@ pub(crate) proof fn member_graph_is_dag(members: Seq<MemberShape>)
 {
     let g=member_graph(members);
     assert forall|d: int,p: int| 0 <= d < g.len() && g[d].contains(p) implies 0 <= p < d by {
-        let j=choose|j: int| 0 <= j < members[d].parents.len() && members[d].parents[j] == crate::member_shape::ParentRef::Member(p as usize);
+        let j=choose|j: int| 0 <= j < members[d].parents.len() && members[d].parents[j] == crate::meta::ParentRef::Member(p as usize);
     }
 }
 

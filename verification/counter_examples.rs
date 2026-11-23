@@ -1,9 +1,9 @@
 //! Public completion preserves initial counts and counts only distinct corrections.
 use vstd::prelude::*;
-use crate::{batch_protocol::{Batch,EventView}, checkpoint::Checkpoint, commit_hash::CommitHash,
-    ledger::Ledger, materialization_driver::Materialization,
-    materialization_feedback::{Applied,Pending}, materialization_invariants as invariants,
-    materialization_complete as complete};
+use crate::{materialize::batch::{Batch,EventView}, materialize::checkpoint::Checkpoint, commit_hash::CommitHash,
+    ledger::Ledger, materialize::Materialization,
+    materialize::feedback::{Applied,Pending}, materialize::invariants as invariants,
+    materialize::complete as complete};
 verus! {
 
 pub(crate) proof fn pending_correction_bound(driver:&Materialization)
@@ -19,7 +19,7 @@ pub(crate) proof fn pending_correction_bound(driver:&Materialization)
     invariants::correction_budget(&driver.protocol.pending_value().unwrap(),&driver.source.unwrap());
 }
 
-pub(crate) fn public_completion_counts<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,batch:Batch,report:Applied)
+pub(crate) fn public_completion_counts(driver:&mut Materialization,ledger:&Ledger,batch:Batch,report:Applied)
     requires old(driver).counters_consistent(),
     ensures final(driver).counters_consistent(),
 {
@@ -57,7 +57,7 @@ pub(crate) fn public_completion_counts<O,Q>(driver:&mut Materialization,ledger:&
 }
 
 /// Payload requests may repeat; a remembered correction contributes zero new retractions.
-pub(crate) proof fn remembered_corrections_do_not_recount(before:&Pending,after:&Pending,source:crate::materialization_source::Source,
+pub(crate) proof fn remembered_corrections_do_not_recount(before:&Pending,after:&Pending,source:crate::materialize::source::Source,
     published:&Checkpoint,history:&crate::history::History,report:&Applied,supports:bool,events:Seq<EventView<u64>>,snapshot:&Checkpoint)
     requires invariants::counted(before,&source),
         complete::round(before,published,Some(source),history,report,supports,after,events,snapshot),

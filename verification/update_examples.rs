@@ -1,13 +1,13 @@
 //! Checked callers of the production update and exact progress aggregation.
 use vstd::prelude::*;
-use crate::{api_error::Error, document::Document, drive_error::DriveError,
-    materialization_driver::Materialization, materialization_events::Counts,
-    materialization_update::updates, materializer::{Materializer,Step}, progress::{Progress,Totals,sum}};
+use crate::{error::Error, document::Document, drive_error::DriveError,
+    materialize::Materialization, materialize::events::Counts,
+    materialize::update::updates, materialize::materializer::{Materializer,Step}, materialize::progress::{Progress,Totals,sum}};
 
 verus! {
 
 /// Count the actual successful More steps, using the checked ticket progression.
-pub(crate) proof fn prefix_progress<C,M:Materializer,O,Q>(document:&Document<C,O,Q>,
+pub(crate) proof fn prefix_progress<C,M:Materializer>(document:&Document<C>,
     first:Materialization,initial:M,last:Materialization,state:M,counts:Seq<Counts>,trace:Seq<(Materialization,M)>,n:nat)
     requires updates(document,first,initial,last,state,counts,trace), n <= counts.len(),
     ensures first.protocol.sequence() + n <= trace[n as int].0.protocol.sequence(),
@@ -24,7 +24,7 @@ pub(crate) proof fn prefix_progress<C,M:Materializer,O,Q>(document:&Document<C,O
 
 /// Success reports exact totals; errors retain the final step's recovery boundary.
 /// There is deliberately no claim of rollback to the start of the entire update.
-pub(crate) fn public_update<C,M:Materializer,O,Q>(driver:&mut Materialization,document:&Document<C,O,Q>,state:&mut M) {
+pub(crate) fn public_update<C,M:Materializer>(driver:&mut Materialization,document:&Document<C>,state:&mut M) {
     let ghost before = *driver; let ghost initial = *state;
     let result = driver.update(document,state);
     proof {

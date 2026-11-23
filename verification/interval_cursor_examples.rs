@@ -1,7 +1,7 @@
 //! Consumers of the actual lazy interval cursor, without a ready/blocked scheduler model.
 use vstd::prelude::*;
-use crate::chain_intervals::{Intervals, selected, positions, weight};
-use crate::clock::NodeIdx;
+use crate::history::chain_intervals::{Intervals, selected, positions, weight};
+use crate::history::clock::NodeIdx;
 use std::ops::Range;
 
 verus! {
@@ -21,12 +21,12 @@ pub(crate) fn drain(ranges: Vec<Range<usize>>) -> (out: Vec<usize>)
     proof {
         cursor.facts();
         assert forall|p: int| positions(original).contains(p) == cursor.contains(p) by {
-            crate::chain_intervals::positions_membership(original, p);
+            crate::history::chain_intervals::positions_membership(original, p);
         }
         assert forall|p: int| positions(original).contains(p) == positions(cursor.view()).contains(p) by {
-            crate::chain_intervals::positions_membership(original, p);
+            crate::history::chain_intervals::positions_membership(original, p);
             assert(cursor.contains(p) == selected(original, p));
-            crate::chain_intervals::positions_membership(cursor.view(), p);
+            crate::history::chain_intervals::positions_membership(cursor.view(), p);
             assert(positions(cursor.view()).contains(p) == selected(cursor.view(), p));
             assert(cursor.contains(p) == selected(cursor.view(), p));
         }
@@ -85,7 +85,7 @@ pub fn gaps_duplicates_and_last_dependency() {
     proof {
         cursor.facts();
         assert forall|p: int| positions(cursor.view()).contains(p) == set![0int, 1int, 3int].contains(p) by {
-            crate::chain_intervals::positions_membership(cursor.view(), p);
+            crate::history::chain_intervals::positions_membership(cursor.view(), p);
             assert(positions(cursor.view()).contains(p) == selected(cursor.view(), p));
             assert(cursor.contains(p) == selected(cursor.view(), p));
         }

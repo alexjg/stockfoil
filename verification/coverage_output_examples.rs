@@ -1,8 +1,8 @@
 //! Consumers of the actual consuming extractor, complete coverage entry and
 //! remote evidence projection. Wire parsing/Verifier/Admission binding is separate.
 use vstd::prelude::*;
-use crate::{coverage_output as output,coverage_output_refinement as model,coverage_index::Coverage,
-    member_shape::{MemberShape,ParentRef,links_valid},signature_rows::{self,Evidence},coverage_run::cost_prefix};
+use crate::{admission::coverage_output as output,coverage_output_refinement as model,admission::coverage_index::Coverage,
+    meta::{MemberShape,ParentRef,links_valid},admission::signature_rows::{self,Evidence},admission::coverage_run::cost_prefix};
 verus! {
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
@@ -24,13 +24,13 @@ pub(crate) fn extract_twice(state: &mut Coverage,members: &[MemberShape],evidenc
 #[verifier::spinoff_prover]
 #[verifier::rlimit(50)]
 pub(crate) fn checked_output(members: &[MemberShape],hashes: &[crate::commit_hash::CommitHash],evidence: &[Evidence])
-    -> (out: Result<Option<(Vec<usize>,Vec<crate::history_data::SignatureEvidence>)>,crate::api_error::Error>)
+    -> (out: Result<Option<(Vec<usize>,Vec<crate::history::data::SignatureEvidence>)>,crate::error::Error>)
     requires links_valid(members@),hashes.len() == members.len(),
         ((members.len()+63)/64)*cost_prefix(members@,members.len() as int) <= usize::MAX,
     ensures match out {
         Ok(Some((rows,selected))) => model::emitted(members@,evidence@,rows@)
             && selected@ == output::projection(hashes@,evidence@,rows@)
-            && (forall|i: int| 0 <= i < selected.len() ==> crate::signature_check::accepted(selected@[i].author,selected@[i].commit,selected@[i].signature))
+            && (forall|i: int| 0 <= i < selected.len() ==> crate::admission::signature_check::accepted(selected@[i].author,selected@[i].commit,selected@[i].signature))
             && (forall|n: int| 0 <= n < members.len() ==> model::emitted_signature(members@,hashes@,evidence@,rows@,selected@,n)),
         Ok(None) => !crate::coverage_semantics::all_covered(members@,evidence@),
         Err(_) => true,
@@ -55,8 +55,8 @@ pub(crate) fn checked_output(members: &[MemberShape],hashes: &[crate::commit_has
 pub(crate) fn emitted_descendant_witness() {
     let a=crate::author::Author([1u8;32]);
     let members=vec![MemberShape {author:a,parents:vec![]},MemberShape {author:a,parents:vec![ParentRef::Member(0)]}];
-    let evidence=vec![Evidence {author:a,member:0,signature:crate::history_data::Signature([0u8;64])},
-        Evidence {author:a,member:1,signature:crate::history_data::Signature([7u8;64])}];
+    let evidence=vec![Evidence {author:a,member:0,signature:crate::history::data::Signature([0u8;64])},
+        Evidence {author:a,member:1,signature:crate::history::data::Signature([7u8;64])}];
     let hashes=vec![crate::commit_hash::CommitHash([2u8;32]),crate::commit_hash::CommitHash([3u8;32])];
     let ghost g=crate::coverage_refinement::member_graph(members@);
     assert(g[0] =~= ISet::<int>::empty());assert(g[1] =~= ISet::empty().insert(0int));

@@ -2,20 +2,20 @@
 //! consumers. Ticket/read/wire/History routing remains a separate obligation.
 use vstd::prelude::*;
 use std::sync::Arc;
-use crate::{admission_body::{AdmissionBody,BodyProgress,DecodeStatus},bundle_meta::{BundleMeta,Limits},
-    verifier_evidence::Verified,verifier_stream::Verifier};
+use crate::{admission::body::{AdmissionBody,BodyProgress,DecodeStatus},meta::{BundleMeta,Limits},
+    admission::verifier_evidence::Verified,admission::verifier_stream::Verifier};
 verus! {
 pub(crate) open spec fn raw(payloads: Seq<Vec<u8>>) -> Seq<Seq<u8>> {payloads.map(|i: int,p: Vec<u8>| p@)}
 #[verifier::spinoff_prover]
 #[verifier::rlimit(70)]
 pub(crate) fn decoded_members_to_result(meta: &Arc<BundleMeta>,limits: &Limits,payloads: &[Vec<u8>],budget: usize) -> (out: Option<Arc<Verified>>)
-    requires budget > 0,payloads.len() == meta.members.len(),Verifier::headroom(crate::verifier_evidence::meta_value(meta)),
-    ensures out is Some ==> crate::verifier_stream_refinement::completed(&*out->Some_0,crate::verifier_evidence::meta_value(meta),raw(payloads@)),
+    requires budget > 0,payloads.len() == meta.members.len(),Verifier::headroom(crate::admission::verifier_evidence::meta_value(meta)),
+    ensures out is Some ==> crate::verifier_stream_refinement::completed(&*out->Some_0,crate::admission::verifier_evidence::meta_value(meta),raw(payloads@)),
 {
     let mut body=match AdmissionBody::new(Arc::clone(meta),limits) {Ok(body) => body,Err(_) => return None};
     let mut i=0usize;
     while i < payloads.len()
-        invariant i <= payloads.len(),budget > 0,Verifier::headroom(crate::verifier_evidence::meta_value(meta)),body.coherent(),body.ready(),body.body_active(),body.metadata() == **meta,
+        invariant i <= payloads.len(),budget > 0,Verifier::headroom(crate::admission::verifier_evidence::meta_value(meta)),body.coherent(),body.ready(),body.body_active(),body.metadata() == **meta,
             body.decoded_members() == raw(payloads@.take(i as int)),body.received_current().len() == 0,
         decreases payloads.len()-i,
     {
@@ -23,7 +23,7 @@ pub(crate) fn decoded_members_to_result(meta: &Arc<BundleMeta>,limits: &Limits,p
         if body.decoded(0,payloads[i].len(),true,0,&payloads[i],DecodeStatus::EndMember).is_err() {return None;}
         proof {body.progress_bound();}
         while body.has_pending()
-            invariant i < payloads.len(),budget > 0,Verifier::headroom(crate::verifier_evidence::meta_value(meta)),body.coherent(),body.body_active(),body.metadata() == **meta,
+            invariant i < payloads.len(),budget > 0,Verifier::headroom(crate::admission::verifier_evidence::meta_value(meta)),body.coherent(),body.body_active(),body.metadata() == **meta,
                 body.queued() >= 0,
                 body.queued() > 0 ==> body.pending_view() == Some(DecodeStatus::EndMember)
                     && body.decoded_members() == raw(payloads@.take(i as int)) && body.received_current() == payloads[i as int]@,
@@ -45,7 +45,7 @@ pub(crate) fn decoded_members_to_result(meta: &Arc<BundleMeta>,limits: &Limits,p
     assert(body.queued() == 0);
     assert(progress == BodyProgress::Verify);
     while body.is_verifying()
-        invariant Verifier::headroom(crate::verifier_evidence::meta_value(meta)),body.coherent(),body.metadata() == **meta,body.decoded_members() == raw(payloads@),
+        invariant Verifier::headroom(crate::admission::verifier_evidence::meta_value(meta)),body.coherent(),body.metadata() == **meta,body.decoded_members() == raw(payloads@),
             body.verifying() || body.complete(),body.verification_remaining() >= 0,
         decreases body.verification_remaining(),
     {

@@ -1,8 +1,8 @@
 //! Composition consumers: constructed nonempty state and arbitrary valid-state draining.
 use vstd::prelude::*;
 use std::collections::BTreeMap;
-use crate::{clock::NodeIdx, topology::Topology, pending::{self, PendingChain},
-    schedule_queues::Queues, traversal_step as step, graph};
+use crate::{history::clock::NodeIdx, history::topology::Topology, history::pending::{self, PendingChain},
+    history::schedule_queues::Queues, history::traversal_step as step, graph};
 
 verus! {
 

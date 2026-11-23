@@ -1,7 +1,7 @@
 //! Connect the real selectors and append to the stored parent-edge graph.
 use vstd::prelude::*;
-use crate::{author::Author, clock::{NodeIdx, below}, storage::{self, Node}, chain_selection,
-    chain_tables, difference::tables_view, graph, tree::Clock};
+use crate::{author::Author, history::clock::{NodeIdx, below}, history::storage::{self, Node}, history::chain_selection,
+    history::chain_tables, history::difference::tables_view, graph, history::tree::Clock};
 use crate::storage_refinement::{graph_of, parent_set, append_preserves_graph};
 
 verus! {

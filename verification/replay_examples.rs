@@ -1,9 +1,9 @@
 //! Actual source consumers across independently reconstructed histories.
 use vstd::prelude::*;
-use crate::{topology::Topology,clock::NodeIdx,author::Author,storage_refinement::parent_set};
-use crate::{api_error::Error, change_plan, checkpoint::Checkpoint, commit_hash::CommitHash,
-    history::History, history_equivalence as eq, materialization_source::{self,Source,SourceBatch},
-    view::{MaterializationCursor,ViewPoint}};
+use crate::{history::topology::Topology,history::clock::NodeIdx,author::Author,storage_refinement::parent_set};
+use crate::{error::Error, history::change_plan, materialize::checkpoint::Checkpoint, commit_hash::CommitHash,
+    history::History, history_equivalence as eq, materialize::source::{self as materialization_source,Source,SourceBatch},
+    materialize::view::{MaterializationCursor,ViewPoint}};
 
 verus! {
 
@@ -169,7 +169,7 @@ pub(crate) fn add(t: &mut Topology<u64>, hash: CommitHash, author: Author, paren
 
 
 /// A concrete fork/join reconstruction swaps node/chain assignment and payload handles.
-pub(crate) fn reordered_fork_join_witness() {
+pub(crate) fn reordered_fork_join_witness(format: crate::meta::FormatId) {
     let x = CommitHash([1;32]); let y = CommitHash([2;32]); let z = CommitHash([3;32]);
     let alice = Author([1;32]); let bob = Author([2;32]);
     assert(x.0[0] != y.0[0] && x.0[0] != z.0[0] && y.0[0] != z.0[0]);
@@ -229,8 +229,8 @@ pub(crate) fn reordered_fork_join_witness() {
         assert(materialization_source::requested(&a,&checkpoint.cursor_view(),&checkpoint.progress_view().unwrap().target,checkpoint.progress_view().unwrap().delivery_heads@).len() == 3);
     }
     persisted_partial_matches_uninterrupted(&a,&b,base,target,delivery,&Checkpoint::default(),1,2);
-    let left = crate::ledger::Ledger { history:a,author:alice,options:(),permissions:crate::write_permissions::WritePermissions::default(),policy_epoch:0,queue:() };
-    let right = crate::ledger::Ledger { history:b,author:bob,options:(),permissions:crate::write_permissions::WritePermissions::default().with_unlisted(crate::write_permission::WritePermission::Unbounded),policy_epoch:7,queue:() };
+    let left = crate::ledger::Ledger { history:a,author:alice,options:crate::admission::ReceiveOptions::new(format.copied()),permissions:crate::write_permissions::WritePermissions::default(),policy_epoch:0,queue:crate::queue::Queue::new() };
+    let right = crate::ledger::Ledger { history:b,author:bob,options:crate::admission::ReceiveOptions::new(format),permissions:crate::write_permissions::WritePermissions::default().with_unlisted(crate::write_permission::WritePermission::Unbounded),policy_epoch:7,queue:crate::queue::Queue::new() };
     proof { left.representation(); right.representation(); }
     crate::replay_plan::public_partial_replay(&left,&right,&checkpoint,true,false,1);
     // Public driving must consume three source records, not just its first batch.

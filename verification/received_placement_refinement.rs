@@ -1,7 +1,7 @@
 //! History-relative placement vocabulary: exact boundary ancestry and first
 //! depth-threshold stops. Stored-depth agreement is explicit, not a trusted gate.
 use vstd::prelude::*;
-use crate::{history::History,history_data::FragmentRange,commit_hash::CommitHash,clock::NodeIdx,tree::Clock,placement_refinement as walk,graph,publication::depth_value};
+use crate::{history::History,history::data::FragmentRange,commit_hash::CommitHash,history::clock::NodeIdx,history::tree::Clock,placement_refinement as walk,graph,history::publication::depth_value};
 verus! {
 pub(crate) open spec fn resolved(history: &History,hashes: Set<CommitHash>) -> ISet<int> {
     ISet::new(|n: int| exists|h: CommitHash| hashes.contains(h) && history.known(h) && history.read_state().hashes[h]@ == n)
@@ -11,7 +11,7 @@ pub(crate) open spec fn below(history: &History,boundary: Set<CommitHash>,hash: 
     history.known(hash) && excluded(history,boundary).contains(history.read_state().hashes[hash]@ as int)
 }
 pub(crate) open spec fn matches_clock(history: &History,clock: &Clock,boundary: Set<CommitHash>) -> bool {
-    clock.valid() && forall|n: usize| n < history.topology.nodes_view().len() ==> crate::clock::below(clock.lookup(history.topology.nodes_view()[n as int].chain),n) == excluded(history,boundary).contains(n as int)
+    clock.valid() && forall|n: usize| n < history.topology.nodes_view().len() ==> crate::history::clock::below(clock.lookup(history.topology.nodes_view()[n as int].chain),n) == excluded(history,boundary).contains(n as int)
 }
 pub(crate) open spec fn stops(history: &History,external: Set<CommitHash>,level: usize) -> Set<CommitHash> {
     let nodes=history.topology.nodes_view();let ids=history.topology.ids_view();

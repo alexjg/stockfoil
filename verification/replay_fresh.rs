@@ -1,9 +1,9 @@
 //! Fresh working/signed/pinned planning after a completed saved capture.
 use vstd::prelude::*;
-use crate::{batch_protocol::{Batch,EventView}, checkpoint::Checkpoint, commit_hash::CommitHash,
+use crate::{materialize::batch::{Batch,EventView}, materialize::checkpoint::Checkpoint, commit_hash::CommitHash,
     history::History, history_equivalence as eq, ledger::Ledger,
-    materialization_driver::{self,Materialization}, materialization_start::{self as start,Inputs},
-    materialization_source as source, replay_plan, storage_refinement::parent_set};
+    materialize::{self as materialization_driver,Materialization}, materialize::start::{self as start,Inputs},
+    materialize::source as source, replay_plan, storage_refinement::parent_set};
 
 verus! {
 
@@ -12,7 +12,7 @@ impl History {
     /// assumed correctness property of a replacement head summary.
     proof fn delivery_complete(tracked &self,heads: Seq<CommitHash>)
         requires heads.to_set() == self.delivered_heads_set(),
-        ensures crate::change_plan::known(&self.topology,heads),self.causal_from(heads) == self.read_state().hashes.dom(),
+        ensures crate::history::change_plan::known(&self.topology,heads),self.causal_from(heads) == self.read_state().hashes.dom(),
     {
         self.representation(); self.head_set_facts(); self.topology.head_graph_facts(); self.topology.hash_facts(); self.topology.traversal_facts();
         assert forall|i:int| 0 <= i < heads.len() implies self.topology.hashes().contains_key(heads[i]) by {
@@ -38,7 +38,7 @@ impl History {
     }
 }
 
-pub(crate) open spec fn ready<O,Q>(driver: &Materialization,ledger: &Ledger<O,Q>) -> bool {
+pub(crate) open spec fn ready(driver: &Materialization,ledger: &Ledger) -> bool {
     &&& driver.source_consistent() && driver.checkpoint_consistent() && driver.counters_consistent()
     &&& driver.guard_valid(&ledger.history_view()) && materialization_driver::binding_known(&ledger.history_view(),&driver.checkpoint)
     &&& driver.checkpoint.progress_view() is None && driver.protocol.pending_value() is None
@@ -50,7 +50,7 @@ proof fn fresh_request(history: &History,cp: &Checkpoint,permissions: &crate::wr
     requires cp.progress_view() is None,materialization_driver::binding_known(history,cp),
         history.follow_heads_set(&cp.follow_view()).subset_of(history.read_state().hashes.dom()),
         input.matches(history,cp,permissions,supports),history.causal_from(input.delivery@) == history.read_state().hashes.dom(),
-        crate::change_plan::known(&history.topology,input.delivery@),
+        crate::history::change_plan::known(&history.topology,input.delivery@),
     ensures source::valid_request(history,&input.base,&input.target,input.delivery@),input.processed == 0,
 {
     history.representation();
@@ -62,7 +62,7 @@ proof fn fresh_request(history: &History,cp: &Checkpoint,permissions: &crate::wr
 
 /// Success follows from checked maintained heads plus known references. Signed
 /// heads are supplied data here, not a claim of authenticated admission.
-pub(crate) fn plan<O,Q>(driver: &mut Materialization,ledger: &Ledger<O,Q>,budget:usize) -> (out:Option<Batch>)
+pub(crate) fn plan(driver: &mut Materialization,ledger: &Ledger,budget:usize) -> (out:Option<Batch>)
     requires ready(old(driver),ledger),budget > 0,old(driver).protocol.sequence() < u64::MAX,
     ensures final(driver).plan_outcome(old(driver),ledger,budget,Ok(out)),final(driver).plan_errors(old(driver),ledger,budget,Ok(out)),
         final(driver).source_consistent() && final(driver).checkpoint_consistent() && final(driver).counters_consistent(),
@@ -87,7 +87,7 @@ pub(crate) fn plan<O,Q>(driver: &mut Materialization,ledger: &Ledger<O,Q>,budget
 
 /// Data correspondence for a new view, not equality of successful call outputs.
 /// Private growth/current policy differences may legitimately violate this.
-pub(crate) open spec fn matching_data<OA,QA,OB,QB>(x: &Materialization,y: &Materialization,a: &Ledger<OA,QA>,b: &Ledger<OB,QB>) -> bool {
+pub(crate) open spec fn matching_data(x: &Materialization,y: &Materialization,a: &Ledger,b: &Ledger) -> bool {
     &&& ready(x,a) && ready(y,b) && x.checkpoint.same(&y.checkpoint)
     &&& x.supports_visibility_changes == y.supports_visibility_changes
     &&& a.permissions_view().same(&b.permissions_view())
@@ -95,7 +95,7 @@ pub(crate) open spec fn matching_data<OA,QA,OB,QB>(x: &Materialization,y: &Mater
     &&& a.history_view().follow_heads_set(&x.checkpoint.follow_view()) == b.history_view().follow_heads_set(&y.checkpoint.follow_view())
 }
 
-pub(crate) proof fn inputs_same<OA,QA,OB,QB>(x: &Materialization,y: &Materialization,a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,ia: &Inputs,ib: &Inputs)
+pub(crate) proof fn inputs_same(x: &Materialization,y: &Materialization,a: &Ledger,b: &Ledger,ia: &Inputs,ib: &Inputs)
     requires eq::compatible(&a.history_view(),&b.history_view()),matching_data(x,y,a,b),
         ia.matches(&a.history_view(),&x.checkpoint,&a.permissions_view(),x.supports_visibility_changes),
         ib.matches(&b.history_view(),&y.checkpoint,&b.permissions_view(),y.supports_visibility_changes),
@@ -103,12 +103,12 @@ pub(crate) proof fn inputs_same<OA,QA,OB,QB>(x: &Materialization,y: &Materializa
 {
     a.history_view().representation(); b.history_view().representation();
     match x.checkpoint.follow_view() {
-        crate::checkpoint::Follow::Pinned(_) => {},
-        _ => crate::materialization_plan::sorted_unique(ia.target.heads_view(),ib.target.heads_view()),
+        crate::materialize::checkpoint::Follow::Pinned(_) => {},
+        _ => crate::materialize::plan::sorted_unique(ia.target.heads_view(),ib.target.heads_view()),
     }
     assert(ia.target.permissions_view().same(&ib.target.permissions_view()));
     assert(ia.target.same(&ib.target));
-    crate::materialization_plan::sorted_unique(ia.delivery@,ib.delivery@);
+    crate::materialize::plan::sorted_unique(ia.delivery@,ib.delivery@);
     x.checkpoint.cursor_view().target_view().same_authorization(&y.checkpoint.cursor_view().target_view(),&b.history_view());
     ia.target.same_authorization(&ib.target,&b.history_view());
     eq::compatible_causal(&a.history_view(),&b.history_view(),x.checkpoint.cursor_view().delivery_view());
@@ -122,7 +122,7 @@ pub(crate) proof fn inputs_same<OA,QA,OB,QB>(x: &Materialization,y: &Materializa
     }
 }
 
-pub(crate) proof fn current_same<OA,QA,OB,QB>(x: &Materialization,y: &Materialization,a: &Ledger<OA,QA>,b: &Ledger<OB,QB>)
+pub(crate) proof fn current_same(x: &Materialization,y: &Materialization,a: &Ledger,b: &Ledger)
     requires matching_data(x,y,a,b),
     ensures x.current(a) == y.current(b),
 {
@@ -131,7 +131,7 @@ pub(crate) proof fn current_same<OA,QA,OB,QB>(x: &Materialization,y: &Materializ
 
 /// Fresh planning compares only under matching current data. Both success and
 /// the already-current no-work result are derived from actual public calls.
-pub(crate) fn plan_pair<OA,QA,OB,QB>(x: &mut Materialization,y: &mut Materialization,a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,budget:usize)
+pub(crate) fn plan_pair(x: &mut Materialization,y: &mut Materialization,a: &Ledger,b: &Ledger,budget:usize)
     -> (out: Option<(Batch,Batch)>)
     requires eq::compatible(&a.history_view(),&b.history_view()),matching_data(old(x),old(y),a,b),
         replay_plan::same_counts(old(x).last,old(y).last),budget > 0,
@@ -180,7 +180,7 @@ pub(crate) fn plan_pair<OA,QA,OB,QB>(x: &mut Materialization,y: &mut Materializa
 /// capture. Exact output comparison is conditional on matching_data.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(30)]
-pub(crate) fn refresh_pair<OA,QA,OB,QB>(x: &mut Materialization,y: &mut Materialization,a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,budget:usize,Ghost(cap):Ghost<nat>)
+pub(crate) fn refresh_pair(x: &mut Materialization,y: &mut Materialization,a: &Ledger,b: &Ledger,budget:usize,Ghost(cap):Ghost<nat>)
     -> (out: Ghost<crate::replay_session::FeedbackTrace>)
     requires eq::compatible(&a.history_view(),&b.history_view()),matching_data(old(x),old(y),a,b),
         replay_plan::same_counts(old(x).last,old(y).last),budget > 0,
@@ -210,7 +210,7 @@ pub(crate) fn refresh_pair<OA,QA,OB,QB>(x: &mut Materialization,y: &mut Material
         },
         Some((bx,by)) => {
             proof { x.plan_facts(&before_x,a,budget,Ok(Some(bx))); y.plan_facts(&before_y,b,budget,Ok(Some(by))); }
-            let ghost (origin,records) = choose|s:source::Source,r:Seq<crate::change_plan::Change>|
+            let ghost (origin,records) = choose|s:source::Source,r:Seq<crate::history::change_plan::Change>|
                 x.issued_from(&before_x,&a.history_view(),&a.permissions_view(),budget,&bx,s,r);
             let ghost input = choose|i:Inputs| i.matches(&a.history_view(),&before_x.checkpoint,&a.permissions_view(),before_x.supports_visibility_changes)
                 && i.started(&a.history_view(),&origin);
@@ -245,14 +245,14 @@ pub(crate) fn refresh_pair<OA,QA,OB,QB>(x: &mut Materialization,y: &mut Material
     Ghost(trace)
 }
 
-proof fn selected_same(history: &History,follow: &crate::checkpoint::Follow,policy: &crate::write_permissions::WritePermissions,x: &crate::view::ViewPoint,y: &crate::view::ViewPoint)
+proof fn selected_same(history: &History,follow: &crate::materialize::checkpoint::Follow,policy: &crate::write_permissions::WritePermissions,x: &crate::materialize::view::ViewPoint,y: &crate::materialize::view::ViewPoint)
     requires history.follow_target(follow,policy,x),history.follow_target(follow,policy,y),
     ensures x.same(y),
 {
-    match follow {crate::checkpoint::Follow::Pinned(_) => {},_ => crate::materialization_plan::sorted_unique(x.heads_view(),y.heads_view())}
+    match follow {crate::materialize::checkpoint::Follow::Pinned(_) => {},_ => crate::materialize::plan::sorted_unique(x.heads_view(),y.heads_view())}
 }
 
-proof fn fresh_frame<O,Q>(after: &Materialization,before: &Materialization,ledger: &Ledger<O,Q>,batch: &Batch,budget: usize,capture: &Checkpoint)
+proof fn fresh_frame(after: &Materialization,before: &Materialization,ledger: &Ledger,batch: &Batch,budget: usize,capture: &Checkpoint)
     requires after.plan_outcome(before,ledger,budget,Ok(Some(*batch))),after.plan_errors(before,ledger,budget,Ok(Some(*batch))),
         before.checkpoint.progress_view() is None,(before.source is None || before.source.unwrap().finished()),
         capture.progress_view() is Some,capture.cursor_view().same(&before.checkpoint.cursor_view()),capture.follow_view().same(&before.checkpoint.follow_view()),
@@ -262,17 +262,17 @@ proof fn fresh_frame<O,Q>(after: &Materialization,before: &Materialization,ledge
     ensures crate::replay_session::capture_frame(after,capture),
 {
     after.plan_facts(before,ledger,budget,Ok(Some(*batch)));
-    let (origin,records) = choose|s:source::Source,r:Seq<crate::change_plan::Change>| after.issued_from(before,&ledger.history_view(),&ledger.permissions_view(),budget,batch,s,r);
+    let (origin,records) = choose|s:source::Source,r:Seq<crate::history::change_plan::Change>| after.issued_from(before,&ledger.history_view(),&ledger.permissions_view(),budget,batch,s,r);
     let input = choose|i:Inputs| i.matches(&ledger.history_view(),&before.checkpoint,&ledger.permissions_view(),before.supports_visibility_changes)
         && i.started(&ledger.history_view(),&origin);
     selected_same(&ledger.history_view(),&before.checkpoint.follow_view(),&ledger.permissions_view(),&input.target,&capture.progress_view().unwrap().target);
-    crate::materialization_plan::sorted_unique(input.delivery@,capture.progress_view().unwrap().delivery_heads@);
+    crate::materialize::plan::sorted_unique(input.delivery@,capture.progress_view().unwrap().delivery_heads@);
 }
 
 /// Fresh transition followed by the same bounded, checked feedback policy used
 /// for saved replay. Drivers are moved into the session, not reconstructed.
-pub(crate) fn refresh_with_feedback<OA,QA,OB,QB,R:crate::replay_session::ReportSource>(mut x:Materialization,mut y:Materialization,
-    a:&Ledger<OA,QA>,b:&Ledger<OB,QB>,budget:usize,rounds:usize,provider:&mut R,Ghost(cap):Ghost<nat>)
+pub(crate) fn refresh_with_feedback<R:crate::replay_session::ReportSource>(mut x:Materialization,mut y:Materialization,
+    a:&Ledger,b:&Ledger,budget:usize,rounds:usize,provider:&mut R,Ghost(cap):Ghost<nat>)
     -> (out:(Checkpoint,Checkpoint,Ghost<crate::replay_session::FeedbackTrace>))
     requires eq::compatible(&a.history_view(),&b.history_view()),matching_data(&x,&y,a,b),replay_plan::same_counts(x.last,y.last),x.protocol.sequence() == y.protocol.sequence(),budget>0,
         crate::replay_session::space(&a.history_view(),cap),crate::replay_session::space(&b.history_view(),cap),

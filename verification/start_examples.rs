@@ -1,9 +1,9 @@
 //! Real clock comparison, input selection, source installation and batch composition.
 use vstd::prelude::*;
-use crate::{api_error::Error, checkpoint::{Checkpoint, Follow, InProgress}, commit_hash::CommitHash,
-    history::History, materialization_driver::Materialization, materialization_start::{self as start, Inputs},
-    materialization_source::{self as source, Source}, view::{MaterializationCursor, ViewPoint},
-    write_permissions::WritePermissions, write_permission::WritePermission, tree::Clock, clock::NodeIdx};
+use crate::{error::Error, materialize::checkpoint::{Checkpoint, Follow, InProgress}, commit_hash::CommitHash,
+    history::History, materialize::Materialization, materialize::start::{self as start, Inputs},
+    materialize::source::{self as source, Source}, materialize::view::{MaterializationCursor, ViewPoint},
+    write_permissions::WritePermissions, write_permission::WritePermission, history::tree::Clock, history::clock::NodeIdx};
 
 verus! {
 
@@ -19,12 +19,12 @@ pub(crate) fn partial_inputs_ignore_current_policy(history: &History, checkpoint
     permissions: &WritePermissions, replacement: Follow, changed_permissions: &WritePermissions)
     requires checkpoint.progress_view() is Some,
 {
-    let first = checkpoint.source_inputs(history, permissions, false).unwrap();
+    let first = start::source_inputs(checkpoint, history, permissions, false).unwrap();
     let mut later = checkpoint.clone();
     proof { later.representation(); }
     later.follow = replacement;
     proof { later.representation(); }
-    let second = later.source_inputs(history, changed_permissions, true).unwrap();
+    let second = start::source_inputs(&later, history, changed_permissions, true).unwrap();
     assert(!first.reset && !second.reset && first.processed == second.processed);
     assert(first.delivery@ == second.delivery@);
     assert(first.target.same(&second.target));
@@ -70,19 +70,19 @@ pub(crate) fn start_to_batch(history: &History, checkpoint: Checkpoint, permissi
     let source = driver.source.as_mut().unwrap();
     let ghost authorized = source.after_members();
     let emitted = source.advance(history, budget).unwrap();
-    let (events, summary) = crate::materialization_events::translate(history, &driver.checkpoint, &emitted.records, emitted.reset);
-    proof { crate::materialization_events::translation_authorized(history, &driver.checkpoint, emitted.records@, authorized); }
+    let (events, summary) = crate::materialize::events::translate(history, &driver.checkpoint, &emitted.records, emitted.reset);
+    proof { crate::materialize::events::translation_authorized(history, &driver.checkpoint, emitted.records@, authorized); }
     let next = source.checkpoint(&driver.checkpoint).unwrap();
-    let pending = crate::materialization_feedback::Pending::new(next, summary);
+    let pending = crate::materialize::feedback::Pending::new(next, summary);
     let batch = driver.protocol.install(pending, events).unwrap();
     assert(driver.protocol.accepts(&batch));
     assert(driver.checkpoint == checkpoint);
     assert forall|i: int| #![trigger batch.events_view()[i]] 0 <= i < batch.events_view().len()
-        && crate::materialization_events::activation(batch.events_view()[i]) is Some implies
-        authorized.contains(crate::materialization_events::activation(batch.events_view()[i]).unwrap()) by {
+        && crate::materialize::events::activation(batch.events_view()[i]) is Some implies
+        authorized.contains(crate::materialize::events::activation(batch.events_view()[i]).unwrap()) by {
         let offset = if emitted.reset { 1int } else { 0int };
         if i >= offset {
-            assert(batch.events_view()[i] == crate::materialization_events::translated(history, &checkpoint, emitted.records@)[i - offset]);
+            assert(batch.events_view()[i] == crate::materialize::events::translated(history, &checkpoint, emitted.records@)[i - offset]);
         }
     }
     Ok(())
@@ -104,7 +104,7 @@ pub(crate) fn clock_shapes_and_values() {
 
 pub(crate) fn nonempty_reset_and_new_delivery() {
     let hash = CommitHash([7; 32]);
-    let mut topology = crate::topology::Topology::new();
+    let mut topology = crate::history::topology::Topology::new();
     let root = crate::topology_examples::add(&mut topology, hash, crate::author::Author([1; 32]), &vec![]);
     let mut history = History::new(); history.topology = topology;
     let heads = vec![hash];
@@ -137,10 +137,10 @@ pub(crate) fn nonempty_reset_and_new_delivery() {
     checkpoint.cursor = cursor;
     proof { checkpoint.representation(); }
     let policy = WritePermissions::new();
-    let reset = checkpoint.source_inputs(&history, &policy, false).unwrap();
+    let reset = start::source_inputs(&checkpoint, &history, &policy, false).unwrap();
     proof { reset.target.same_authorization(&denied, &history); }
     assert(reset.reset && reset.processed == 0 && start::empty_base(&reset.base));
-    let incremental = checkpoint.source_inputs(&history, &policy, true).unwrap();
+    let incremental = start::source_inputs(&checkpoint, &history, &policy, true).unwrap();
     assert(!incremental.reset && incremental.base.same(&checkpoint.cursor_view()));
     let partial = checkpoint.prepare_next(&checkpoint.cursor, &denied, &heads, 0, &None);
     proof {

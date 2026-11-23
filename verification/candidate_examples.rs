@@ -1,8 +1,8 @@
 //! Nonempty calls of the reference eager assembly, including overlapping reasons.
 use vstd::prelude::*;
-use crate::clock::NodeIdx;
-use crate::tree::Clock;
-use crate::candidates;
+use crate::history::clock::NodeIdx;
+use crate::history::tree::Clock;
+use crate::history::candidates;
 
 verus! {
 
@@ -25,10 +25,10 @@ pub fn overlapping_delivery_and_visibility_candidates() {
         assert(after.lookup(1) == Some(one));
     }
     let pending = candidates::assemble(&tables, &delivered, &processed, &before, &after);
-    assert(crate::difference::delta_member(crate::difference::tables_view(tables@), &after, &before, zero)) by {
+    assert(crate::history::difference::delta_member(crate::history::difference::tables_view(tables@), &after, &before, zero)) by {
         assert(tables@[0]@.contains(zero));
     }
-    assert(crate::difference::delta_member(crate::difference::tables_view(tables@), &after, &before, one)) by {
+    assert(crate::history::difference::delta_member(crate::history::difference::tables_view(tables@), &after, &before, one)) by {
         assert(tables@[1]@.contains(one));
     }
     assert(pending@.contains(zero)); // Existing node becoming visible.
@@ -40,13 +40,13 @@ pub fn overlapping_delivery_and_visibility_candidates() {
     let ghost chains = seq![0u32, 1u32, 0u32, 1u32];
     proof {
         assert forall|node: NodeIdx| node@ < chains.len() implies chains[node@ as int] < tables.len()
-            && crate::difference::tables_view(tables@)[chains[node@ as int] as int].contains(node) by {
+            && crate::history::difference::tables_view(tables@)[chains[node@ as int] as int].contains(node) by {
             if node@ == 0 { NodeIdx::same_index(node, zero); }
             else if node@ == 1 { NodeIdx::same_index(node, one); }
             else if node@ == 2 { NodeIdx::same_index(node, two); }
             else { NodeIdx::same_index(node, three); }
         }
-        assert(crate::candidate_refinement::table_layout(crate::difference::tables_view(tables@), chains));
+        assert(crate::candidate_refinement::table_layout(crate::history::difference::tables_view(tables@), chains));
         assert forall|a: int| 0 <= a < chains.len() implies
             crate::candidate_refinement::members(&delivered, chains).contains(a) by {};
     }

@@ -2,13 +2,13 @@
 //! composition. The native outer update/end and Admission protocol are separate.
 use vstd::prelude::*;
 use std::sync::Arc;
-use crate::{bundle_meta::{BundleMeta,Limits},member_hashes::MemberHashes,
-    verifier_structure as checks,verifier_structure_refinement as model,
-    verifier_evidence::{EvidenceVerifier,Verified},api_error::Error};
+use crate::{meta::{BundleMeta,Limits},admission::member_hashes::MemberHashes,
+    admission::verifier_structure as checks,verifier_structure_refinement as model,
+    admission::verifier_evidence::{EvidenceVerifier,Verified},error::Error};
 verus! {
 pub(crate) open spec fn identities(meta: BundleMeta,payloads: Seq<Vec<u8>>,hashes: Seq<crate::commit_hash::CommitHash>) -> bool {
-    forall|j: int| #![trigger hashes[j]] 0 <= j < hashes.len() ==> hashes[j] == crate::commit_builder::identity(meta.members@[j].author,
-        crate::member_shape::resolved_parents(hashes.take(j),meta.members@[j]),payloads[j]@)
+    forall|j: int| #![trigger hashes[j]] 0 <= j < hashes.len() ==> hashes[j] == crate::history::commit_builder::identity(meta.members@[j].author,
+        crate::meta::resolved_parents(hashes.take(j),meta.members@[j]),payloads[j]@)
 }
 /// No successful driver or byte/hash provenance is assumed. Actual payload
 /// hashing/metadata recording builds the sequence before the real structural
@@ -17,7 +17,7 @@ pub(crate) open spec fn identities(meta: BundleMeta,payloads: Seq<Vec<u8>>,hashe
 #[verifier::rlimit(60)]
 pub(crate) fn canonical_members_to_result(meta: &Arc<BundleMeta>,limits: &Limits,payloads: &[Vec<u8>],budget: usize) -> (out: Result<Arc<Verified>,Error>)
     requires payloads.len() == meta.members.len(),
-        ((meta.members.len()+63)/64)*crate::coverage_run::cost_prefix(meta.members@,meta.members.len() as int) <= usize::MAX,
+        ((meta.members.len()+63)/64)*crate::admission::coverage_run::cost_prefix(meta.members@,meta.members.len() as int) <= usize::MAX,
     ensures match out {
         Ok(value) => value.evidence_valid() && *value.meta == **meta && model::header_valid(**meta,*limits)
             && model::structural(**meta,value.hashes.contents()) && identities(**meta,payloads@,value.hashes.contents()),
@@ -26,7 +26,7 @@ pub(crate) fn canonical_members_to_result(meta: &Arc<BundleMeta>,limits: &Limits
 {
     checks::check_header(meta,limits)?;
     let mut hashes=MemberHashes::with_capacity(meta.members.len());
-    let mut payload=crate::received_hashing::MemberPayload::new();
+    let mut payload=crate::admission::received_hashing::MemberPayload::new();
     let mut i=0usize;
     while i < meta.members.len()
         invariant i <= meta.members.len(),hashes.contents().len() == i,payloads.len() == meta.members.len(),
@@ -37,8 +37,8 @@ pub(crate) fn canonical_members_to_result(meta: &Arc<BundleMeta>,limits: &Limits
         let ghost before=hashes.contents();
         payload.update(&payloads[i],limits.max_canonical_bytes)?;
         payload.end_member(&meta.members[i],&mut hashes,&meta.id)?;
-        assert forall|j: int| #![trigger hashes.contents()[j]] 0 <= j < hashes.contents().len() implies hashes.contents()[j] == crate::commit_builder::identity(meta.members@[j].author,
-            crate::member_shape::resolved_parents(hashes.contents().take(j),meta.members@[j]),payloads[j]@) by {
+        assert forall|j: int| #![trigger hashes.contents()[j]] 0 <= j < hashes.contents().len() implies hashes.contents()[j] == crate::history::commit_builder::identity(meta.members@[j].author,
+            crate::meta::resolved_parents(hashes.contents().take(j),meta.members@[j]),payloads[j]@) by {
             if j < i {
                 assert(before[j] == hashes.contents()[j]);assert(hashes.contents().take(j) =~= before.take(j));
             } else {assert(j == i);assert(hashes.contents().take(j) =~= before);}
@@ -67,10 +67,10 @@ pub(crate) fn canonical_members_to_result(meta: &Arc<BundleMeta>,limits: &Limits
 pub(crate) fn wrong_head_does_not_enter_evidence() {
     let a=crate::author::Author([1u8;32]);let h=crate::commit_hash::CommitHash([2u8;32]);let other=crate::commit_hash::CommitHash([3u8;32]);
     assert(h.0@[0] == 2 && other.0@[0] == 3);assert(h != other);
-    let meta=Arc::new(BundleMeta {id:crate::history_data::ItemId::Commit(other),
-        members:vec![crate::member_shape::MemberShape {author:a,parents:vec![]}],evidence:Vec::new()});
-    let mut hashes=MemberHashes::new();let recorded=hashes.record_member(h,&crate::history_data::ItemId::Commit(h));assert(recorded is Ok);
-    proof {reveal_with_fuel(crate::coverage_run::cost_prefix,2);assert(crate::coverage_run::cost_prefix(meta.members@,1) == 1);}
+    let meta=Arc::new(BundleMeta {id:crate::history::data::ItemId::Commit(other),
+        members:vec![crate::meta::MemberShape {author:a,parents:vec![]}],evidence:Vec::new()});
+    let mut hashes=MemberHashes::new();let recorded=hashes.record_member(h,&crate::history::data::ItemId::Commit(h));assert(recorded is Ok);
+    proof {reveal_with_fuel(crate::admission::coverage_run::cost_prefix,2);assert(crate::admission::coverage_run::cost_prefix(meta.members@,1) == 1);}
     let result=checks::begin_evidence(&meta,&hashes);assert(result is Err);
     assert(match result {Err(e) => e == Error::InvalidItem("head is not a member"),_ => false});
     assert(hashes.contents() == seq![h]);

@@ -1,10 +1,10 @@
 //! Refinement from the actual tree to the independent parent-edge policy.
 //! History construction and permission compilation remain explicit hypotheses.
 use vstd::prelude::*;
-use crate::clock::{NodeIdx, below};
+use crate::history::clock::{NodeIdx, below};
 use crate::coordinates::{Entry, member, permitted};
 use crate::graph::*;
-use crate::tree::Clock;
+use crate::history::tree::Clock;
 use crate::visibility::*;
 
 verus! {

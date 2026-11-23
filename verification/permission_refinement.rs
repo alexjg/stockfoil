@@ -1,7 +1,7 @@
 //! Actual hash/permission representations interpreted by the independent policy.
 use vstd::prelude::*;
-use crate::{authorization::{self, Permission}, author::Author, clock::{NodeIdx, below},
-    commit_hash::CommitHash, graph, tree::Clock, write_permission::WritePermission, write_permissions::WritePermissions};
+use crate::{authorization::{self, Permission}, author::Author, history::clock::{NodeIdx, below},
+    commit_hash::CommitHash, graph, history::tree::Clock, write_permission::WritePermission, write_permissions::WritePermissions};
 
 verus! {
 

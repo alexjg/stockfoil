@@ -1,5 +1,5 @@
 {
-  "stockfoil/src/verified/hexane_boundary.rs": {
+  "stockfoil/src/trusted/hexane_boundary.rs": {
     "sha256": "bd341f3e47ede376904d022ebd4974f52e82761f9b827a599371fbe9d539df9a",
     "contracts": [
       "HEXANE-UNSIGNED-1",
@@ -19,7 +19,7 @@
       "verification/deps/Cargo.lock": "272b03f0d8bde3097848034ad1e05d2165484add211bbc7dff5917daa1751774",
       "verification/deps/src/lib.rs": "5481e7a80935679a3e4a63c480f02455e0b668c244491c9fb4d74afc29138f17",
       "verification/blake3_args.py": "55f5517fc80c7124ed6430665d4d2cd2d08349f6c469d71ac1097e1bbe9f5f62",
-      "stockfoil/src/verified/hexane_model.rs": "a821d1c222c854b30970b1aa846a67db0d9b4a6b9eae2637646ebb295b1dcb83"
+      "stockfoil/src/trusted/hexane_model.rs": "a821d1c222c854b30970b1aa846a67db0d9b4a6b9eae2637646ebb295b1dcb83"
     }
   }
 }

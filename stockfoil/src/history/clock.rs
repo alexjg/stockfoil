@@ -1,165 +1,126 @@
-//! Chain-prefix clocks. Each chain holds only one author's commits, in topological
-//! (node index) order. A clock maps chains to the latest included position; it
-//! includes every chain member at or before that position.
-//!
-//! Clocks are persistent AVL maps: copies share structure, an update copies one
-//! root-to-leaf path, and a union copies paths only for the smaller side. Cached
-//! clocks of merges therefore cost about `O(log n)` new entries each, not a full
-//! copy of every chain.
-//!
-//! Ancestry clocks describe exact down-sets. Permission-masked clocks use the same
-//! representation but need not be parent-closed.
-#[cfg(test)]
-use super::NodeIdx;
-#[cfg(test)]
-use crate::verified::clock as verified;
-#[cfg(test)]
-use std::sync::Arc;
+//! Shared coordinate and interval operations for the persistent ancestry clock.
+//! AVL construction and the caller's sorted chain-node invariant are separate
+//! proof obligations; these contracts do not assume that every tree is valid.
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
-#[cfg(test)]
-use crate::verified::tree::ChainId;
-pub(crate) use crate::verified::tree::Clock;
+verus! {
 
-impl Clock {
-    /// Visit every tree entry, identified by address, for memory accounting.
-    #[cfg(test)]
-    pub fn for_each_entry(&self, visit: &mut impl FnMut(*const ()) -> bool) {
-        if let Some(e) = &self.0
-            && visit(Arc::as_ptr(e) as *const ())
-        {
-            e.left.for_each_entry(visit);
-            e.right.for_each_entry(visit);
-        }
+/// An opaque, history-local node position. It is deliberately not a chain ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeIdx(pub(crate) u32);
+
+#[cfg(verus_keep_ghost)]
+impl View for NodeIdx {
+    type V = u32;
+    closed spec fn view(&self) -> u32 { self.0 }
+}
+
+impl NodeIdx {
+    pub(crate) fn new(index: u32) -> (out: Self)
+        ensures out@ == index,
+        no_unwind
+    { Self(index) }
+
+    pub(crate) fn index(self) -> (out: usize)
+        ensures out == self@,
+        no_unwind
+    { self.0 as usize }
+
+    pub proof fn same_index(a: Self, b: Self)
+        requires a@ == b@,
+        ensures a == b,
+    {}
+
+    pub closed spec fn spec_new(index: u32) -> Self { Self(index) }
+
+    pub proof fn spec_new_index(index: u32)
+        ensures Self::spec_new(index)@ == index,
+    {}
+}
+
+pub open spec fn below(tip: Option<NodeIdx>, p: usize) -> bool {
+    match tip { None => false, Some(tip) => p <= tip@ }
+}
+
+pub(crate) fn contains(tip: Option<NodeIdx>, p: NodeIdx) -> (out: bool)
+    ensures out == below(tip, p@ as usize),
+{
+    match tip { None => false, Some(tip) => p.index() <= tip.index() }
+}
+
+pub(crate) fn cap(tip: NodeIdx, bound: Option<NodeIdx>) -> (out: Option<NodeIdx>)
+    ensures
+        out == match bound {
+            None => None,
+            Some(limit) => Some(if tip@ <= limit@ { tip } else { limit }),
+        },
+        forall|p: usize| below(out, p) == (p <= tip@ && below(bound, p)),
+{
+    match bound {
+        None => None,
+        Some(limit) => Some(if tip.index() <= limit.index() { tip } else { limit }),
     }
 }
 
-impl std::fmt::Debug for Clock {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_map().entries(self.entries()).finish()
-    }
+// A nondecreasing slice suffices for partitioning; uniqueness in graph output
+// additionally depends on each chain table being strictly increasing.
+pub open spec fn ordered(nodes: Seq<NodeIdx>) -> bool {
+    forall|i: int, j: int| 0 <= i < j < nodes.len() ==> nodes[i]@ <= nodes[j]@
 }
 
-pub(crate) use crate::verified::difference::difference;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn lookup_extremes_and_cloned_snapshots() {
-        let mut clock = Clock::default();
-        assert_eq!(clock.position(0), None);
-        clock.include(0, NodeIdx::new(0));
-        clock.include(5, NodeIdx::new(7));
-        clock.include(u32::MAX, NodeIdx::new(u32::MAX));
-        let snapshot = clock.clone();
-        assert!(Arc::ptr_eq(
-            clock.0.as_ref().unwrap(),
-            snapshot.0.as_ref().unwrap()
-        ));
-        clock.include(0, NodeIdx::new(9));
-        assert_eq!(snapshot.position(0), Some(NodeIdx::new(0)));
-        assert_eq!(clock.position(0), Some(NodeIdx::new(9)));
-        assert_eq!(snapshot.position(5), Some(NodeIdx::new(7)));
-        assert_eq!(snapshot.position(u32::MAX), Some(NodeIdx::new(u32::MAX)));
-        assert_eq!(snapshot.position(4), None);
-        assert_eq!(snapshot.position(6), None);
-        assert!(snapshot.contains(0, NodeIdx::new(0)));
-        assert!(!snapshot.contains(0, NodeIdx::new(1)));
-    }
-
-    #[test]
-    fn interval_difference_matches_a_linear_filter() {
-        let positions = [0, 1, 3, 9, u32::MAX];
-        for size in 0..=positions.len() {
-            let nodes: Vec<_> = positions[..size]
-                .iter()
-                .copied()
-                .map(NodeIdx::new)
-                .collect();
-            for tip in positions {
-                for prior in [None, Some(0), Some(2), Some(9), Some(u32::MAX)] {
-                    let (start, end) = verified::difference_range(
-                        &nodes,
-                        NodeIdx::new(tip),
-                        prior.map(NodeIdx::new),
-                    );
-                    let expected: Vec<_> = nodes
-                        .iter()
-                        .copied()
-                        .filter(|node| {
-                            node.index() <= tip as usize
-                                && prior.is_none_or(|p| node.index() > p as usize)
-                        })
-                        .collect();
-                    assert_eq!(&nodes[start..end], expected);
-                }
+pub(crate) fn upper_bound(nodes: &[NodeIdx], tip: NodeIdx) -> (out: usize)
+    requires ordered(nodes@),
+    ensures
+        out <= nodes.len(),
+        forall|i: int| 0 <= i < nodes.len() ==> (i < out <==> nodes[i]@ <= tip@),
+{
+    let mut lo = 0;
+    let mut hi = nodes.len();
+    while lo < hi
+        invariant
+            ordered(nodes@), 0 <= lo <= hi <= nodes.len(),
+            forall|i: int| 0 <= i < lo ==> nodes[i]@ <= tip@,
+            forall|i: int| hi <= i < nodes.len() ==> nodes[i]@ > tip@,
+        decreases hi - lo,
+    {
+        let mid = lo + (hi - lo) / 2;
+        if nodes[mid].index() <= tip.index() {
+            assert forall|i: int| 0 <= i <= mid implies nodes[i]@ <= tip@ by {
+                if i < mid { assert(nodes[i]@ <= nodes[mid as int]@); }
             }
-        }
-    }
-
-    fn check(c: &Clock) -> u8 {
-        let Some(e) = &c.0 else { return 0 };
-        let (a, b) = (check(&e.left), check(&e.right));
-        assert!(a.abs_diff(b) <= 1);
-        assert_eq!(e.height, 1 + a.max(b));
-        assert_eq!(e.len as usize, 1 + e.left.len() + e.right.len());
-        e.height
-    }
-
-    #[test]
-    fn persistent_clocks_match_an_ordered_map() {
-        let mut state = 0x2545_f491_4f6c_dd1du64;
-        let mut next = |n: u64| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state % n
-        };
-        let mut clocks = vec![(Clock::default(), BTreeMap::new())];
-        for _ in 0..4000 {
-            let (mut clock, mut model) = clocks[next(clocks.len() as u64) as usize].clone();
-            match next(3) {
-                0 | 1 => {
-                    let (chain, tip) = (next(200) as ChainId, NodeIdx::new(next(10_000) as u32));
-                    clock.include(chain, tip);
-                    let e = model.entry(chain).or_insert(tip);
-                    *e = (*e).max(tip);
-                }
-                _ => {
-                    let (other, other_model) = &clocks[next(clocks.len() as u64) as usize];
-                    clock = clock.union(other);
-                    for (&k, &v) in other_model {
-                        let e = model.entry(k).or_insert(v);
-                        *e = (*e).max(v);
-                    }
-                }
+            lo = mid + 1;
+        } else {
+            assert forall|i: int| mid <= i < nodes.len() implies nodes[i]@ > tip@ by {
+                if mid < i { assert(nodes[mid as int]@ <= nodes[i]@); }
             }
-            check(&clock);
-            assert_eq!(
-                clock.entries().collect::<Vec<_>>(),
-                model.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>()
-            );
-            assert_eq!(clock.len(), model.len());
-            for chain in 0..200 {
-                assert_eq!(clock.position(chain), model.get(&chain).copied());
-            }
-            clocks.push((clock, model));
-        }
-        // Earlier versions are unchanged by later updates.
-        for (clock, model) in &clocks {
-            assert_eq!(clock.entries().collect::<BTreeMap<_, _>>(), *model);
+            hi = mid;
         }
     }
-
-    #[test]
-    fn from_sorted_is_balanced() {
-        for n in 0..300u32 {
-            let entries: Vec<_> = (0..n).map(|i| (i * 3, NodeIdx::new(i))).collect();
-            let clock = Clock::from_sorted(&entries);
-            check(&clock);
-            assert_eq!(clock.entries().collect::<Vec<_>>(), entries);
-        }
-    }
+    lo
 }
+
+/// Exact slice for an inclusive prefix minus another inclusive prefix. A bound
+/// above the new tip produces an empty, valid range rather than a reversed one.
+pub(crate) fn difference_range(
+    nodes: &[NodeIdx], after: NodeIdx, before: Option<NodeIdx>,
+) -> (out: (usize, usize))
+    requires ordered(nodes@),
+    ensures
+        out.0 <= out.1 <= nodes.len(),
+        forall|i: int| 0 <= i < nodes.len() ==> (
+            out.0 <= i < out.1 <==> nodes[i]@ <= after@ && !below(before, nodes[i]@ as usize)),
+{
+    let start = match before { None => 0, Some(tip) => upper_bound(nodes, tip) };
+    let end = upper_bound(nodes, after);
+    (if start <= end { start } else { end }, end)
+}
+
+pub proof fn absent_is_not_zero()
+    ensures !below(None, 0), below(Some(NodeIdx::spec_new(0)), 0),
+        !below(Some(NodeIdx::spec_new(0)), 1),
+{ NodeIdx::spec_new_index(0); }
+
+} // verus!

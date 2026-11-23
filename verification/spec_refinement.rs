@@ -6,8 +6,8 @@
 //! and erased in ordinary `cargo` builds.
 
 use crate::{
-    admission_session::Receipt,
-    admission_value::{Admission, ReceiveOptions},
+    admission::session::Receipt,
+    admission::{Admission, ReceiveOptions},
     api_contracts::{
         certificate_members_of, cursor_model, description_model, draft_signing_ready,
         exact_items, export_item_bundle, export_plan_model, hashes, history_model,
@@ -15,46 +15,46 @@ use crate::{
         queue_model, receipt_matches_export, receive_outcome_model, valid_history,
         verified_bundle,
     },
-    api_error::Error,
-    assembly::draft_certifiable,
+    error::Error,
+    history::assembly::draft_certifiable,
     author::Author,
-    bundle_meta::{BundleMeta, Limits},
-    clock::NodeIdx,
+    meta::{BundleMeta, Limits},
+    history::clock::NodeIdx,
     codec::{Codec, canonical_payloads},
     commit_hash::CommitHash,
     coverage_certificate,
     delivery_accounting,
-    document_export::{all_payloads_available, selected_payloads},
+    document::{all_payloads_available, selected_payloads},
     document_export_roundtrip::{document_round_trip_result, fits_writer_counts},
-    document_ingress::MemoryDocument,
-    document_receive::{MemoryOffer, verified_offer},
-    draft::Draft,
-    export_cursor::{CursorItem, ExportCursor, item_view},
-    export_item::ExportItem,
-    export_metadata::Description,
-    export_plan::ExportPlan,
+    document::Document,
+    document::receive::{MemoryOffer, verified_offer},
+    ledger::Draft,
+    history::export_cursor::{CursorItem, ExportCursor, item_view},
+    history::export_item::ExportItem,
+    history::export_metadata::Description,
+    history::export_plan::ExportPlan,
     export_receive_roundtrip::{admitted_as_exported, offered_by},
-    format_id::FormatId,
+    meta::FormatId,
     graph,
     history::History,
-    history_data::{Certificate, ItemId, PayloadId, Signature},
+    history::data::{Certificate, ItemId, PayloadId, Signature},
     history_equivalence::{self as eq, common, edge},
     ledger::Ledger,
-    ledger_admit::Received,
-    ledger_drain::{self, DrainBudget},
-    member_shape::{MemberShape, ParentRef, links_valid, resolved_parents},
+    ledger::admit::Received,
+    ledger::drain::{self as ledger_drain, DrainBudget},
+    meta::{MemberShape, ParentRef, links_valid, resolved_parents},
     permission_refinement,
-    publication::{Delivered, Prepared},
+    history::publication::{Delivered, Prepared},
     queue::{Entry, Queue, same_operation},
-    received_dependencies::{dependency_set, external_prefix, external_refs, row_external},
+    history::received_dependencies::{dependency_set, external_prefix, external_refs, row_external},
     received_placement_refinement as placement,
-    received_publication::handoff_draft_headroom,
-    received_publish::same_item,
-    received_readiness::{self, Readiness},
+    history::received_publication::handoff_draft_headroom,
+    history::received_publish::same_item,
+    history::received_readiness::{self, Readiness},
     replay_delta_refinement,
     roundtrip_export::{attested_plan, export_fits, source_payloads},
     roundtrip_file,
-    signature_rows::Evidence,
+    admission::signature_rows::Evidence,
     spec::{
         AbstractBundle, AbstractExportPlan, AbstractHistory, AbstractItemId, AbstractMember,
         AbstractParentRef, AbstractParkedEntry, AbstractQueue, AbstractReceiveOutcome,
@@ -77,8 +77,8 @@ use crate::{
     },
     storage_refinement::parent_set,
     sync_snapshot,
-    verifier_evidence::Verified,
-    wire_header_encode,
+    admission::verifier_evidence::Verified,
+    wire::header_encode as wire_header_encode,
     write_permission::WritePermission,
     write_permissions::WritePermissions,
 };
@@ -331,8 +331,8 @@ pub(crate) use crate::replay_delta_refinement::kept_installed as concrete_kept_i
 // Chapter 1 Bridges: Queries, Causal Paths, Constructors, and Parent Closure
 // ============================================================================
 
-pub(crate) proof fn observe_commit_matches_model<O, Q>(
-    ledger: &Ledger<O, Q>,
+pub(crate) proof fn observe_commit_matches_model(
+    ledger: &Ledger,
     hash: CommitHash,
     is_admitted: bool,
     author: Option<Author>,
@@ -373,7 +373,7 @@ proof fn parent_slot_iff_edge(history: &History, parent: CommitHash, child: Comm
     let nodes = history.topology.nodes_view();
     let ids = history.topology.ids_view();
     let nc = eq::index(history, child);
-    let slots = crate::storage::parents(nodes[nc], ids);
+    let slots = crate::history::storage::parents(nodes[nc], ids);
     let ps = history.event_parents(child);
     assert(model(history).commits[child].parents == ps);
     if ps.contains(parent) {
@@ -574,7 +574,7 @@ pub(crate) proof fn empty_history_model(history: &History)
 }
 
 pub(crate) proof fn new_ledger_model(
-    ledger: &Ledger<ReceiveOptions, Queue<ItemId>>,
+    ledger: &Ledger,
     format: FormatId,
     author: Author,
 )
@@ -598,7 +598,7 @@ pub(crate) proof fn new_ledger_model(
 }
 
 pub(crate) proof fn new_document_model<C>(
-    doc: &MemoryDocument<C>,
+    doc: &Document<C>,
     format: FormatId,
     author: Author,
 )
@@ -634,7 +634,7 @@ proof fn admitted_parent_at(history: &History, child: CommitHash, i: int)
     assert(history.marked().contains(n));
     let nodes = history.topology.nodes_view();
     let ids = history.topology.ids_view();
-    let parents = crate::storage::parents(nodes[n], ids);
+    let parents = crate::history::storage::parents(nodes[n], ids);
     let p = parents[i]@ as int;
     crate::storage_refinement::slot_graph_edge(nodes, ids, n, i);
     assert(history.graph_view()[n].contains(p));
@@ -680,7 +680,7 @@ pub(crate) proof fn ready_history_is_closed(history: &History)
 // ============================================================================
 
 proof fn parent_bytes_match(parents: Seq<CommitHash>)
-    ensures parent_hash_bytes(parents) == crate::commit_builder::parent_bytes(parents),
+    ensures parent_hash_bytes(parents) == crate::history::commit_builder::parent_bytes(parents),
     decreases parents.len(),
 {
     if parents.len() > 0 {
@@ -689,11 +689,11 @@ proof fn parent_bytes_match(parents: Seq<CommitHash>)
 }
 
 proof fn bijou64_matches(n: u64)
-    ensures bijou64_encode(n) == crate::commit_encoding::encoded(n),
+    ensures bijou64_encode(n) == crate::history::commit_encoding::encoded(n),
 {
-    assert(bijou64_tier(n) == crate::commit_encoding::tier(n));
-    assert(bijou64_offset(bijou64_tier(n)) == crate::commit_encoding::offset(crate::commit_encoding::tier(n)));
-    assert(bijou64_encode(n) =~= crate::commit_encoding::encoded(n));
+    assert(bijou64_tier(n) == crate::history::commit_encoding::tier(n));
+    assert(bijou64_offset(bijou64_tier(n)) == crate::history::commit_encoding::offset(crate::history::commit_encoding::tier(n)));
+    assert(bijou64_encode(n) =~= crate::history::commit_encoding::encoded(n));
 }
 
 pub(crate) proof fn v1_hash_matches_identity(
@@ -701,15 +701,15 @@ pub(crate) proof fn v1_hash_matches_identity(
     parents: Seq<CommitHash>,
     payload: Seq<u8>,
 )
-    ensures v1_commit_hash(author, parents, payload) == crate::commit_builder::identity(author, parents, payload),
+    ensures v1_commit_hash(author, parents, payload) == crate::history::commit_builder::identity(author, parents, payload),
 {
     bijou64_matches(parents.len() as u64);
     parent_bytes_match(parents);
-    crate::commit_builder::identity_from_digest(
+    crate::history::commit_builder::identity_from_digest(
         author,
         parents,
         payload,
-        crate::blake3_boundary::digest(payload),
+        crate::trusted::blake3_boundary::digest(payload),
     );
 }
 
@@ -741,7 +741,7 @@ pub(crate) proof fn build_commit_matches_model(
 )
     requires
         forall|i: int| 0 <= i < parents.len() ==> history.known(parents[i]),
-        prepared.matches_identity(author, parents, crate::commit_builder::identity(author, parents, payload)),
+        prepared.matches_identity(author, parents, crate::history::commit_builder::identity(author, parents, payload)),
     ensures
         forall|i: int| 0 <= i < parents.len() ==> history_model(history).commits.contains_key(parents[i]),
         prepared.hash == v1_commit_hash(author, parents, payload),
@@ -790,7 +790,7 @@ proof fn publish_commit_model_effect(
     } else {
         after.published_metadata(before, prepared, payload, delivered);
         assert(after.admitted_hashes() == before.admitted_hashes());
-        let level = crate::publication::depth_value(prepared.hash) as u8;
+        let level = crate::history::publication::depth_value(prepared.hash) as u8;
         let idx = choose|idx: NodeIdx|
             after.topology.inserted(
                 before.topology, idx, prepared.hash, prepared.author, prepared.parents@, payload, level,
@@ -875,7 +875,7 @@ proof fn publish_outcome_preserves_valid(
     before.admission_facts();
     after.publish_facts(before, prepared, id, Ok(delivered));
     if !before.known(prepared.hash) {
-        let level = crate::publication::depth_value(prepared.hash) as u8;
+        let level = crate::history::publication::depth_value(prepared.hash) as u8;
         let idx = choose|idx: NodeIdx|
             after.topology.inserted(
                 before.topology, idx, prepared.hash, prepared.author, prepared.parents@, id, level,
@@ -897,7 +897,7 @@ proof fn publish_outcome_preserves_valid(
             assert(after.topology.nodes_view()[k] == before.topology.nodes_view()[k]);
         }
         after.signatures_frame(before);
-        crate::certificate_recording::inventory_known_monotone(before, after);
+        crate::history::certificate_recording::inventory_known_monotone(before, after);
         let pending = Seq::<NodeIdx>::empty();
         assert(parent_set(pending) =~= ISet::empty());
         after.admitted_index_facts();
@@ -917,8 +917,8 @@ proof fn publish_outcome_preserves_valid(
 
 #[verifier::spinoff_prover]
 pub(crate) proof fn document_commit_hash_facts<C>(
-    before: &MemoryDocument<C>,
-    after: &MemoryDocument<C>,
+    before: &Document<C>,
+    after: &Document<C>,
     canonical: Arc<[u8]>,
     parents: Option<Vec<CommitHash>>,
     result: Result<Draft, Error>,
@@ -959,7 +959,7 @@ pub(crate) proof fn document_commit_hash_facts<C>(
     } else {
         let prepared = choose|p: Prepared| p.author == before.ledger.author_view()
             && before.ledger.selected_parents(parents, p.parents@)
-            && p.hash == crate::commit_builder::identity(p.author, p.parents@, (*canonical)@)
+            && p.hash == crate::history::commit_builder::identity(p.author, p.parents@, (*canonical)@)
             && (forall|i: int| 0 <= i < p.parents.len() ==> before.ledger.history_view().known(p.parents[i]))
             && after.publication_outcome(before, &p, canonical, result);
         if !before.storage.index@.contains_key(prepared.hash) && before.storage.payloads.len() > u64::MAX {
@@ -1178,8 +1178,8 @@ pub(crate) proof fn authenticated_offer(
     let value = &*session.verified_view().unwrap();
     let b = bundle_from_verified(value);
     let body = canonical_payloads(offer.members@);
-    assert(body =~= crate::document_stage::payload_bytes(offer.members@));
-    let meta = crate::verifier_evidence::meta_value(&session.metadata().unwrap());
+    assert(body =~= crate::document::stage::payload_bytes(offer.members@));
+    let meta = crate::admission::verifier_evidence::meta_value(&session.metadata().unwrap());
     crate::verifier_stream_refinement::completed_facts(value, meta, body);
     crate::verifier_stream_refinement::identity_facts(meta, body, value.hashes.contents());
     abstract_links_match(value.meta.members@);
@@ -1269,7 +1269,7 @@ proof fn at_or_below_matches_placement_below(
 spec fn cut_graph_at(history: &History, level: usize) -> graph::Graph {
     let nodes = history.topology.nodes_view();
     Seq::new(nodes.len(), |n: int|
-        if crate::publication::depth_value(nodes[n].hash) >= level {
+        if crate::history::publication::depth_value(nodes[n].hash) >= level {
             ISet::empty()
         } else {
             history.graph_view()[n]
@@ -1323,7 +1323,7 @@ proof fn unblocked_path_implies_cut_reaches(
         assert(history.known(p) && history.known(d));
         assert(1 <= path.len() - 1 < path.len());
         assert(commit_depth(path[path.len() - 1]) < level as nat);
-        assert(commit_depth(d) == crate::publication::depth_value(d));
+        assert(commit_depth(d) == crate::history::publication::depth_value(d));
         let na = eq::index(history, path[0]);
         let np = eq::index(history, p);
         let nd = eq::index(history, d);
@@ -1349,7 +1349,7 @@ proof fn cut_reaches_implies_unblocked_path(
         history.topology.valid(),
         0 <= na < history.topology.nodes_view().len(),
         0 <= nd < history.topology.nodes_view().len(),
-        crate::publication::depth_value(history.topology.nodes_view()[na].hash) >= level,
+        crate::history::publication::depth_value(history.topology.nodes_view()[na].hash) >= level,
         graph::reaches(cut_graph_at(history, level), na, nd),
     ensures
         unblocked_path_to_stop(model(history), level as nat, path),
@@ -1365,13 +1365,13 @@ proof fn cut_reaches_implies_unblocked_path(
     if na == nd {
         let h = nodes[na].hash;
         assert(history.known(h));
-        assert(commit_depth(h) == crate::publication::depth_value(h));
+        assert(commit_depth(h) == crate::history::publication::depth_value(h));
         let path = seq![h];
         assert(model(history).commits.contains_key(path[0]));
         path
     } else {
         let np = choose|np: int| 0 <= np < nd && cut[nd].contains(np) && graph::reaches(cut, na, np);
-        assert(crate::publication::depth_value(nodes[nd].hash) < level);
+        assert(crate::history::publication::depth_value(nodes[nd].hash) < level);
         assert(history.graph_view()[nd].contains(np));
         let prefix = cut_reaches_implies_unblocked_path(history, level, na, np);
         let p = nodes[np].hash;
@@ -1380,7 +1380,7 @@ proof fn cut_reaches_implies_unblocked_path(
         assert(history.known(d) && eq::index(history, d) == nd);
         assert(edge(history, p, d));
         parent_slot_iff_edge(history, p, d);
-        assert(commit_depth(d) == crate::publication::depth_value(d));
+        assert(commit_depth(d) == crate::history::publication::depth_value(d));
         let path = prefix.push(d);
         assert forall|k: int| 0 <= k < path.len() implies #[trigger] model(history).commits.contains_key(path[k]) by {
             if k < prefix.len() { assert(path[k] == prefix[k]); } else { assert(path[k] == d); }
@@ -1428,7 +1428,7 @@ proof fn canonical_boundary_matches_hash_stops(
             let nd = eq::index(history, path.last());
             assert(placement::resolved(history, external).contains(nd));
             assert(graph::history(cut, placement::resolved(history, external)).contains(na));
-            assert(commit_depth(stop) == crate::publication::depth_value(stop));
+            assert(commit_depth(stop) == crate::history::publication::depth_value(stop));
             assert(nodes[na].hash == stop);
             crate::placement_refinement::hash_at(nodes, na);
             assert(placement::hash_stops(history, external, level).contains(stop));
@@ -1436,7 +1436,7 @@ proof fn canonical_boundary_matches_hash_stops(
         if placement::hash_stops(history, external, level).contains(stop) {
             let na = choose|na: int| 0 <= na < nodes.len()
                 && graph::history(cut, placement::resolved(history, external)).contains(na)
-                && crate::publication::depth_value(nodes[na].hash) >= level
+                && crate::history::publication::depth_value(nodes[na].hash) >= level
                 && nodes[na].hash == stop;
             let nd = choose|nd: int| placement::resolved(history, external).contains(nd)
                 && graph::reaches(cut, na, nd);
@@ -1524,7 +1524,7 @@ proof fn placed_iff_fragment_fits(history: &History, value: &Verified)
     let hs = value.hashes.contents();
     if let ItemId::Fragment(range) = &value.meta.id {
         placement::design_agrees(history, *range, hs, value.external@);
-        let level = crate::publication::depth_value(range.head) as usize;
+        let level = crate::history::publication::depth_value(range.head) as usize;
         assert(commit_depth(range.head) == level as nat);
         canonical_boundary_matches_hash_stops(history, value.external@, level);
         let boundary = range.boundary@;
@@ -1623,8 +1623,8 @@ proof fn installed_matches_abstract(history: &History, op: Admission)
 
 #[verifier::spinoff_prover]
 pub(crate) proof fn ledger_observations(
-    before: &Ledger<ReceiveOptions, Queue<ItemId>>,
-    after: &Ledger<ReceiveOptions, Queue<ItemId>>,
+    before: &Ledger,
+    after: &Ledger,
     input: Admission,
     result: Result<Received, Error>,
     budget: DrainBudget,
@@ -1711,8 +1711,8 @@ pub(crate) proof fn ledger_observations(
 }
 
 pub(crate) proof fn document_receive_observations<C>(
-    before: &MemoryDocument<C>,
-    after: &MemoryDocument<C>,
+    before: &Document<C>,
+    after: &Document<C>,
     result: Result<Received, Error>,
     budget: DrainBudget,
 )
@@ -1735,8 +1735,8 @@ pub(crate) proof fn document_receive_observations<C>(
 }
 
 pub(crate) proof fn document_sign_observations<C>(
-    before: &MemoryDocument<C>,
-    after: &MemoryDocument<C>,
+    before: &Document<C>,
+    after: &Document<C>,
     budget: DrainBudget,
 )
     requires after.memory_sign_outcome(before, budget),
@@ -1778,7 +1778,7 @@ proof fn retained_member(history: &History, order: Seq<Arc<Certificate>>, h: Com
     assert(history.marked().contains(n));
     assert(history.topology.nodes_view()[n].admitted);
     let inv = history.inventory_view();
-    let k = choose|k: crate::history_data::Key| inv.contains_key(k) && history.certificate_member(inv[k].id, n);
+    let k = choose|k: crate::history::data::Key| inv.contains_key(k) && history.certificate_member(inv[k].id, n);
     let cert = inv[k];
     assert(history.replay_certificates().contains(cert));
     assert(order.to_set().contains(cert));
@@ -2174,7 +2174,7 @@ pub(crate) proof fn complete_export_updates_model(
 
 #[verifier::spinoff_prover]
 pub(crate) proof fn document_receipt<S>(
-    source: &MemoryDocument<S>,
+    source: &Document<S>,
     before: &History,
     receiver: &History,
     plan: &ExportPlan,
@@ -2451,7 +2451,7 @@ proof fn checkpoint_prefix_matches_spec(
     n: nat,
 )
     requires n <= members.len(),
-    ensures crate::export_metadata::checkpoint_prefix(members, head, n)
+    ensures crate::history::export_metadata::checkpoint_prefix(members, head, n)
         == fragment_checkpoints(head, members.take(n as int).map(|_i: int, pair: (CommitHash, PayloadId)| pair.0)),
     decreases n,
 {
@@ -2459,7 +2459,7 @@ proof fn checkpoint_prefix_matches_spec(
         let hs = members.take(n as int).map(|_i: int, pair: (CommitHash, PayloadId)| pair.0);
         assert(hs.drop_last() =~= members.take((n - 1) as int).map(|_i: int, pair: (CommitHash, PayloadId)| pair.0));
         assert(hs.last() == members[n - 1].0);
-        assert(commit_depth(members[n - 1].0) == crate::publication::depth_value(members[n - 1].0));
+        assert(commit_depth(members[n - 1].0) == crate::history::publication::depth_value(members[n - 1].0));
         checkpoint_prefix_matches_spec(members, head, (n - 1) as nat);
     }
 }
@@ -2477,8 +2477,8 @@ pub(crate) proof fn description_matches_bundle_spec(
         source.topology.valid(),
         attested_plan(source, plan, cursor),
         source.export_item_outcome(plan, index, Ok(*item)),
-        checkpoints == crate::export_metadata::checkpoint_hashes(item.meta.id, item.members@),
-        crate::export_metadata::projected(item.meta.id, &*item.meta, checkpoints, out),
+        checkpoints == crate::history::export_metadata::checkpoint_hashes(item.meta.id, item.members@),
+        crate::history::export_metadata::projected(item.meta.id, &*item.meta, checkpoints, out),
     ensures description_model(out) == describe_bundle_for_sedimentree(export_item_bundle(item)),
 {
     crate::roundtrip_export::checked_export_shape(source, plan, cursor, index, item);

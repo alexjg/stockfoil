@@ -1,9 +1,9 @@
 //! Real source/report/correction/restart/token composition, without application-state assumptions.
 use vstd::prelude::*;
-use crate::{api_error::Error, batch_protocol::{Protocol, event_views}, checkpoint::Checkpoint,
-    history::History, commit_hash::CommitHash, materialization_corrections as corrections,
-    materialization_events as events, materialization_feedback::{self as feedback, Applied, Pending},
-    materialization_source::Source};
+use crate::{error::Error, materialize::batch::{Protocol, event_views}, materialize::checkpoint::Checkpoint,
+    history::History, commit_hash::CommitHash, materialize::corrections as corrections,
+    materialize::events as events, materialize::feedback::{self as feedback, Applied, Pending},
+    materialize::source::Source};
 
 verus! {
 
@@ -25,7 +25,7 @@ pub(crate) fn source_report_correction(history: &History, source: &mut Source, c
     if correction.reset {
         pending.restart_from(source).unwrap();
         assert(pending.active.len() == 0 && pending.restart && pending.next.progress_view().unwrap().applied == 0);
-        assert(correction.retracted == 0 && event_views(correction.events@) == seq![crate::batch_protocol::EventView::Reset]);
+        assert(correction.retracted == 0 && event_views(correction.events@) == seq![crate::materialize::batch::EventView::Reset]);
     } else {
         proof { corrections::affected_facts(history, &prior.next, prior.corrected@, prior.active@); }
         let ghost retract = corrections::affected(history, &prior.next, prior.corrected@, prior.active@);
@@ -83,7 +83,7 @@ pub(crate) fn nonempty_cascade_and_payload() {
     let child_hash = CommitHash([1; 32]);
     assert(root_hash.0[0] != child_hash.0[0]);
     assert(root_hash != child_hash);
-    let mut topology = crate::topology::Topology::new();
+    let mut topology = crate::history::topology::Topology::new();
     let root = crate::topology_examples::add(&mut topology, root_hash, crate::author::Author([0; 32]), &vec![]);
     let parents = vec![root_hash];
     let ghost resolved = parents@.map(|i: int, h: CommitHash| topology.hashes()[h]);
@@ -104,7 +104,7 @@ pub(crate) fn nonempty_cascade_and_payload() {
     let active = vec![root_hash, child_hash];
     let mut corrected = std::collections::HashSet::new();
     let mut wanted = std::collections::BTreeSet::new();
-    proof { crate::stdlib::commit_order_model(); }
+    proof { crate::trusted::stdlib::commit_order_model(); }
     wanted.insert(child_hash);
     assert(corrections::needs_correction(&history, &checkpoint, corrected@, child_hash));
     assert(!corrections::needs_correction(&history, &checkpoint, corrected@, root_hash));
@@ -120,16 +120,16 @@ pub(crate) fn nonempty_cascade_and_payload() {
     assert(first.requested()[0] == child_hash);
     assert(first.requested() =~= seq![child_hash]);
     assert(event_views(first.events@) == corrections::retractions(corrections::affected(&history, &checkpoint, original_corrected, active@)) + corrections::payload_events(&history, first.requested()));
-    assert(event_views(first.events@) =~= seq![crate::batch_protocol::EventView::Retract { hash: child_hash }, crate::batch_protocol::EventView::Payload { hash: child_hash, payload: 42 }]);
+    assert(event_views(first.events@) =~= seq![crate::materialize::batch::EventView::Retract { hash: child_hash }, crate::materialize::batch::EventView::Payload { hash: child_hash, payload: 42 }]);
     assert(first.events.len() == 2);
-    assert(first.events[0].view() == crate::batch_protocol::EventView::Retract { hash: child_hash });
-    assert(first.events[1].view() == crate::batch_protocol::EventView::Payload { hash: child_hash, payload: 42 });
+    assert(first.events[0].view() == crate::materialize::batch::EventView::Retract { hash: child_hash });
+    assert(first.events[1].view() == crate::materialize::batch::EventView::Payload { hash: child_hash, payload: 42 });
     let again = corrections::plan(&history, &checkpoint, &active, &mut corrected, &wanted, true);
     assert(!again.reset && again.retracted == 0);
     let mut uncorrected = std::collections::HashSet::new();
     let reset = corrections::plan(&history, &checkpoint, &active, &mut uncorrected, &wanted, false);
     assert(reset.reset && reset.retracted == 0 && uncorrected@.is_empty());
-    assert(event_views(reset.events@) == seq![crate::batch_protocol::EventView::Reset]);
+    assert(event_views(reset.events@) == seq![crate::materialize::batch::EventView::Reset]);
 }
 
 } // verus!

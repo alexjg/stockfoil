@@ -1,6 +1,6 @@
 //! Consumers of the checked writing and reading primitives. Payload-column
 //! semantics are deliberately not part of this layer.
-use crate::{api_error::Error, bundle_meta::Limits, reader::Reader, wire_primitives};
+use crate::{error::Error, meta::Limits, wire::reader::Reader, wire::primitives as wire_primitives};
 use vstd::prelude::*;
 
 verus! {

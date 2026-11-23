@@ -1,10 +1,10 @@
 //! Checked callers use the actual public step and actual callback method contracts.
 use vstd::prelude::*;
 use std::sync::Arc;
-use crate::{api_error::Error, batch_protocol::Event, checkpoint::Checkpoint,
+use crate::{error::Error, materialize::batch::Event, materialize::checkpoint::Checkpoint,
     document::Document, drive_error::DriveError, history::History,
-    materialization_driver::Materialization, materialization_feedback::Applied,
-    materialization_step as step, materializer::{Materializer,Step}};
+    materialize::Materialization, materialize::feedback::Applied,
+    materialize::step as step, materialize::materializer::{Materializer,Step}};
 
 verus! {
 
@@ -36,7 +36,7 @@ impl Materializer for Recording {
     }
 }
 
-pub(crate) fn public_step<C,M:Materializer,O,Q>(driver:&mut Materialization, document:&Document<C,O,Q>, state:&mut M, budget:usize) {
+pub(crate) fn public_step<C,M:Materializer>(driver:&mut Materialization, document:&Document<C>, state:&mut M, budget:usize) {
     let ghost before = *driver; let ghost initial = *state;
     let result = driver.step(document,state,budget);
     proof { driver.step_facts(&before,document,initial,*state,budget,result); }
@@ -54,7 +54,7 @@ pub(crate) fn public_step<C,M:Materializer,O,Q>(driver:&mut Materialization, doc
     }
 }
 
-pub(crate) fn zero_budget<C,O,Q>(driver:&mut Materialization, document:&Document<C,O,Q>, state:&mut Recording)
+pub(crate) fn zero_budget<C>(driver:&mut Materialization, document:&Document<C>, state:&mut Recording)
     requires old(driver).guard_valid(&document.ledger_view().history_view()),
 {
     let ghost before = *driver; let ghost initial = *state;
@@ -65,13 +65,13 @@ pub(crate) fn zero_budget<C,O,Q>(driver:&mut Materialization, document:&Document
 }
 
 /// The checked implementation, not an assumed application law, identifies callback errors.
-pub(crate) proof fn application_errors_are_exact<C,O,Q>(document:&Document<C,O,Q>, before:Materialization,
+pub(crate) proof fn application_errors_are_exact<C>(document:&Document<C>, before:Materialization,
     initial:Recording, after:Materialization, state:Recording, budget:usize, result:Result<Step,DriveError<u8>>)
     requires step::body_outcome(document,before,initial,budget,after,state,result),
     ensures (result matches Err(DriveError::Apply(e)) ==> e == 11 && state.applied),
         (result matches Err(DriveError::Checkpoint(e)) ==> e == 22 && state.saved is Some),
 {
-    let (planned, plan) = choose|planned:Materialization, plan:Result<Option<crate::batch_protocol::Batch>,Error>|
+    let (planned, plan) = choose|planned:Materialization, plan:Result<Option<crate::materialize::batch::Batch>,Error>|
         planned.plan_outcome(&before,&document.ledger_view(),budget,plan)
         && planned.plan_errors(&before,&document.ledger_view(),budget,plan)
         && match plan {
@@ -87,14 +87,14 @@ pub(crate) proof fn application_errors_are_exact<C,O,Q>(document:&Document<C,O,Q
                 && match out { Err(e) => after == completed && state == applied && result == Err(e),
                     Ok(()) => step::finish_outcome(document,completed,applied,batch is Some,after,state,result) };
         if let Err(error) = out {
-            let (count, tail, prior, next) = choose|count:nat,tail:Materialization,prior:Recording,next:Option<crate::batch_protocol::Batch>|
+            let (count, tail, prior, next) = choose|count:nat,tail:Materialization,prior:Recording,next:Option<crate::materialize::batch::Batch>|
                 step::rounds(document,planned,initial,batch,tail,prior,next,count)
                 && next is Some && step::tail_error(document,tail,prior,next.unwrap(),completed,applied,error,step::activation_set(batch));
         }
     }
 }
 
-pub(crate) fn checked_application<C,O,Q>(driver:&mut Materialization, document:&Document<C,O,Q>, state:&mut Recording,budget:usize) {
+pub(crate) fn checked_application<C>(driver:&mut Materialization, document:&Document<C>, state:&mut Recording,budget:usize) {
     let ghost before = *driver; let ghost initial = *state;
     let result = driver.step(document,state,budget);
     proof {
@@ -112,14 +112,14 @@ pub(crate) fn checked_application<C,O,Q>(driver:&mut Materialization, document:&
 }
 
 
-pub(crate) proof fn no_rounds_without_batch<C,M:Materializer,O,Q>(document:&Document<C,O,Q>,
-    first:Materialization, initial:M, last:Materialization, state:M, next:Option<crate::batch_protocol::Batch>, count:nat)
+pub(crate) proof fn no_rounds_without_batch<C,M:Materializer>(document:&Document<C>,
+    first:Materialization, initial:M, last:Materialization, state:M, next:Option<crate::materialize::batch::Batch>, count:nat)
     requires step::rounds(document,first,initial,None,last,state,next,count),
     ensures count == 0, last == first, state == initial, next is None,
     decreases count,
 {
     if count > 0 {
-        let (previous,prior,current,events,report) = choose|previous:Materialization,prior:M,current:crate::batch_protocol::Batch,events:Vec<Event<Arc<[u8]>>>,report:Applied|
+        let (previous,prior,current,events,report) = choose|previous:Materialization,prior:M,current:crate::materialize::batch::Batch,events:Vec<Event<Arc<[u8]>>>,report:Applied|
             step::rounds(document,first,initial,None,previous,prior,Some(current),(count-1) as nat)
             && step::resolved(document,&current,events) && step::allowed_events(events,step::activation_set(None))
             && step::apply_effect(prior,state,&document.ledger_view().history_view(),events,Ok(report))
@@ -129,12 +129,12 @@ pub(crate) proof fn no_rounds_without_batch<C,M:Materializer,O,Q>(document:&Docu
     }
 }
 
-pub(crate) proof fn no_callbacks_without_batch<C,M:Materializer,O,Q>(document:&Document<C,O,Q>,
+pub(crate) proof fn no_callbacks_without_batch<C,M:Materializer>(document:&Document<C>,
     first:Materialization,initial:M,last:Materialization,state:M,out:Result<(),DriveError<M::Error>>)
     requires step::batches_outcome(document,first,initial,None,last,state,out),
     ensures out is Ok, last == first, state == initial,
 {
-    let (count,tail,prior,next) = choose|count:nat,tail:Materialization,prior:M,next:Option<crate::batch_protocol::Batch>|
+    let (count,tail,prior,next) = choose|count:nat,tail:Materialization,prior:M,next:Option<crate::materialize::batch::Batch>|
         step::rounds(document,first,initial,None,tail,prior,next,count)
         && match out { Ok(()) => next is None && last == tail && state == prior,
             Err(e) => next is Some && step::tail_error(document,tail,prior,next.unwrap(),last,state,e,step::activation_set(None)) };
@@ -142,7 +142,7 @@ pub(crate) proof fn no_callbacks_without_batch<C,M:Materializer,O,Q>(document:&D
 }
 
 /// Exercise the real checkpoint call on a current driver, including a hook that mutates then fails.
-pub(crate) fn current_checkpoint<C,O,Q>(driver:&mut Materialization,document:&Document<C,O,Q>,fail:bool)
+pub(crate) fn current_checkpoint<C>(driver:&mut Materialization,document:&Document<C>,fail:bool)
     requires old(driver).current(&document.ledger_view()), old(driver).guard_valid(&document.ledger_view().history_view()),
         old(driver).source is None || old(driver).source.unwrap().finished(),
 {
@@ -160,7 +160,7 @@ pub(crate) fn current_checkpoint<C,O,Q>(driver:&mut Materialization,document:&Do
             && match result { Ok(_) => *driver == ended, Err(_) => driver.rolled_back(&ended,&before.checkpoint) };
         prepared.current_facts(&document.ledger_view());
         assert(prepared.current(&document.ledger_view()));
-        let (planned,plan) = choose|planned:Materialization,plan:Result<Option<crate::batch_protocol::Batch>,Error>|
+        let (planned,plan) = choose|planned:Materialization,plan:Result<Option<crate::materialize::batch::Batch>,Error>|
             planned.plan_outcome(&prepared,&document.ledger_view(),1,plan) && planned.plan_errors(&prepared,&document.ledger_view(),1,plan)
             && match plan { Err(e) => ended == planned && state == initial && result == Err(DriveError::Stockfoil(e)),
                 Ok(batch) => exists|completed:Materialization,applied:Recording,out:Result<(),DriveError<u8>>|
@@ -190,27 +190,27 @@ pub(crate) fn current_checkpoint<C,O,Q>(driver:&mut Materialization,document:&Do
 
 
 /// The bound used for every apply call is the first plan's captured authorization, minus rejections.
-pub(crate) proof fn callback_activation_bound<C,O,Q>(document:&Document<C,O,Q>, before:Materialization,
-    planned:Materialization,budget:usize,batch:crate::batch_protocol::Batch)
+pub(crate) proof fn callback_activation_bound<C>(document:&Document<C>, before:Materialization,
+    planned:Materialization,budget:usize,batch:crate::materialize::batch::Batch)
     requires planned.plan_outcome(&before,&document.ledger_view(),budget,Ok(Some(batch))),
         planned.plan_errors(&before,&document.ledger_view(),budget,Ok(Some(batch))),
     ensures forall|hash:crate::commit_hash::CommitHash| step::activation_set(Some(batch)).contains(hash) ==>
         planned.source.unwrap().after_members().contains(hash)
-        && !crate::materialization_events::rejected(&before.checkpoint,&document.ledger_view().history_view(),hash),
+        && !crate::materialize::events::rejected(&before.checkpoint,&document.ledger_view().history_view(),hash),
 {
     planned.plan_facts(&before,&document.ledger_view(),budget,Ok(Some(batch)));
-    let pred = |e:crate::batch_protocol::EventView<u64>| crate::materialization_events::activation(e) is Some;
+    let pred = |e:crate::materialize::batch::EventView<u64>| crate::materialize::events::activation(e) is Some;
     let filtered = batch.events_view().filter(pred);
-    let mapped = filtered.map(|i:int,e:crate::batch_protocol::EventView<u64>| crate::materialization_events::activation(e).unwrap());
+    let mapped = filtered.map(|i:int,e:crate::materialize::batch::EventView<u64>| crate::materialize::events::activation(e).unwrap());
     assert forall|hash:crate::commit_hash::CommitHash| step::activation_set(Some(batch)).contains(hash) implies
         planned.source.unwrap().after_members().contains(hash)
-        && !crate::materialization_events::rejected(&before.checkpoint,&document.ledger_view().history_view(),hash) by {
+        && !crate::materialize::events::rejected(&before.checkpoint,&document.ledger_view().history_view(),hash) by {
         let i = choose|i:int| 0 <= i < mapped.len() && mapped[i] == hash;
         batch.events_view().lemma_filter_pred(pred,i);
         assert(filtered.contains(filtered[i]));
         batch.events_view().lemma_filter_contains_rev(pred,filtered[i]);
         let j = choose|j:int| 0 <= j < batch.events_view().len() && batch.events_view()[j] == filtered[i];
-        assert(crate::materialization_events::activation(batch.events_view()[j]) == Some(hash));
+        assert(crate::materialize::events::activation(batch.events_view()[j]) == Some(hash));
     }
 }
 

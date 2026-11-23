@@ -1,5 +1,5 @@
 {
-  "stockfoil/src/verified/ed25519_boundary.rs": {
+  "stockfoil/src/trusted/ed25519_boundary.rs": {
     "sha256": "edd2c212f9f8300263bcc8184c82f0284716bc89559ce28952b512f39b19d7e2",
     "contracts": [
       "ED25519-TYPE-1",

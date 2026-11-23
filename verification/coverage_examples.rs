@@ -1,7 +1,7 @@
 //! Checked whole 64-bit seed-pass consumer of the actual production primitives.
 //! This does not replace/prove the native indexed-row initializer or pass driver.
 use vstd::prelude::*;
-use crate::{member_shape::{MemberShape,ParentRef,links_valid}, coverage_bits::{self,bit_set},
+use crate::{meta::{MemberShape,ParentRef,links_valid}, admission::coverage_bits::{self,bit_set},
     coverage_refinement::{self as model,covered,valid_pending,member_graph}};
 
 verus! {
@@ -57,14 +57,14 @@ pub(crate) fn seed_pass(members: &[MemberShape], seeds: &[u64]) -> (out: Vec<u64
 /// No member is assumed covered. Correct seed provenance plus the derived
 /// reachability fact yields accepted same-author evidence for that member.
 pub(crate) proof fn accepted_evidence_from_coverage(members: Seq<MemberShape>, seeds: Seq<u64>,
-    hashes: Seq<crate::commit_hash::CommitHash>, rows: Seq<crate::signature_rows::Evidence>, n: int, bit: int)
+    hashes: Seq<crate::commit_hash::CommitHash>, rows: Seq<crate::admission::signature_rows::Evidence>, n: int, bit: int)
     requires members.len() == seeds.len() == hashes.len(), 0 <= n < members.len(),
-        crate::signature_rows::rows_accepted(hashes,rows,0,rows.len() as int),
+        crate::admission::signature_rows::rows_accepted(hashes,rows,0,rows.len() as int),
         covered(member_graph(members),seeds,n,bit),
         forall|target: int| 0 <= target < members.len() && bit_set(seeds[target],bit) ==>
             exists|r: int| 0 <= r < rows.len() && rows[r].author == members[n].author && rows[r].member == target,
     ensures exists|r: int| 0 <= r < rows.len() && rows[r].author == members[n].author
-        && crate::signature_rows::row_accepted(hashes,rows[r])
+        && crate::admission::signature_rows::row_accepted(hashes,rows[r])
         && crate::graph::reaches(member_graph(members),n,rows[r].member as int),
 {
     let target=choose|target: int| 0 <= target < members.len() && bit_set(seeds[target],bit)
@@ -77,13 +77,13 @@ pub(crate) proof fn accepted_evidence_from_coverage(members: Seq<MemberShape>, s
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
 pub(crate) fn validated_seed_member(members: &[MemberShape], seeds: &[u64],
-    hashes: &[crate::commit_hash::CommitHash], rows: &[crate::signature_rows::Evidence], n: usize, owner: usize, pass: usize)
-    -> (out: Result<bool,crate::api_error::Error>)
+    hashes: &[crate::commit_hash::CommitHash], rows: &[crate::admission::signature_rows::Evidence], n: usize, owner: usize, pass: usize)
+    -> (out: Result<bool,crate::error::Error>)
     requires links_valid(members@), members.len() == seeds.len() == hashes.len(), n < members.len(), owner/64 == pass,
         forall|target: int| 0 <= target < members.len() && bit_set(seeds[target],(owner%64) as int) ==>
             exists|r: int| 0 <= r < rows.len() && rows[r].author == members[n as int].author && rows[r].member == target,
     ensures out == Ok(true) ==> exists|r: int| 0 <= r < rows.len() && rows[r].author == members[n as int].author
-        && crate::signature_rows::row_accepted(hashes@,rows[r])
+        && crate::admission::signature_rows::row_accepted(hashes@,rows[r])
         && crate::graph::reaches(member_graph(members@),n as int,rows[r].member as int),
 {
     crate::signature_examples::drain_all_rows(hashes,rows,0)?;

@@ -2,8 +2,8 @@
 //! to completed result. The host decoder/Admission protocol is not assumed valid.
 use vstd::prelude::*;
 use std::sync::Arc;
-use crate::{bundle_meta::{BundleMeta,Limits},verifier_stream::Verifier,
-    verifier_evidence::Verified,api_error::Error,verifier_stream_refinement as model};
+use crate::{meta::{BundleMeta,Limits},admission::verifier_stream::Verifier,
+    admission::verifier_evidence::Verified,error::Error,verifier_stream_refinement as model};
 verus! {
 pub(crate) open spec fn flatten(chunks: Seq<Vec<u8>>) -> Seq<u8>
     decreases chunks.len(),
@@ -22,8 +22,8 @@ pub(crate) open spec fn members(chunks: Seq<Vec<Vec<u8>>>) -> Seq<Seq<u8>> {
 #[verifier::spinoff_prover]
 #[verifier::rlimit(70)]
 pub(crate) fn chunks_to_result(meta: &Arc<BundleMeta>,limits: &Limits,chunks: &[Vec<Vec<u8>>],budget: usize) -> (out: Result<Arc<Verified>,Error>)
-    requires chunks.len() == meta.members.len(),Verifier::headroom(crate::verifier_evidence::meta_value(meta)),
-    ensures out is Ok ==> model::completed(&*out->Ok_0,crate::verifier_evidence::meta_value(meta),members(chunks@)),
+    requires chunks.len() == meta.members.len(),Verifier::headroom(crate::admission::verifier_evidence::meta_value(meta)),
+    ensures out is Ok ==> model::completed(&*out->Ok_0,crate::admission::verifier_evidence::meta_value(meta),members(chunks@)),
 {
     let mut verifier=Verifier::new(Arc::clone(meta),limits)?;
     let mut i=0usize;
@@ -58,7 +58,7 @@ pub(crate) fn chunks_to_result(meta: &Arc<BundleMeta>,limits: &Limits,chunks: &[
     loop
         invariant verifier.coherent(),verifier.metadata() == **meta,verifier.limits_view() == *limits,
             verifier.canonical_members() == members(chunks@),!verifier.complete(),verifier.remaining() > 0,
-            Verifier::headroom(crate::verifier_evidence::meta_value(meta)),
+            Verifier::headroom(crate::admission::verifier_evidence::meta_value(meta)),
         decreases verifier.remaining(),
     {
         verifier.finish(budget)?;
@@ -72,18 +72,18 @@ pub(crate) fn chunks_to_result(meta: &Arc<BundleMeta>,limits: &Limits,chunks: &[
 #[verifier::rlimit(50)]
 pub(crate) fn boundary_guards_are_not_assumed() {
     let a=crate::author::Author([1u8;32]);let h=crate::commit_hash::CommitHash([2u8;32]);
-    let meta=Arc::new(BundleMeta {id:crate::history_data::ItemId::Commit(h),
-        members:vec![crate::member_shape::MemberShape {author:a,parents:vec![]}],evidence:Vec::new()});
+    let meta=Arc::new(BundleMeta {id:crate::history::data::ItemId::Commit(h),
+        members:vec![crate::meta::MemberShape {author:a,parents:vec![]}],evidence:Vec::new()});
     let limits=Limits {max_header_bytes:100,max_members:1,max_parents:0,max_signatures:0,max_boundaries:0,max_canonical_bytes:3,max_item_bytes:100};
     proof {
-        reveal_with_fuel(crate::member_shape::parent_count,2);
-        assert(crate::verifier_structure_refinement::prefix_error(crate::verifier_evidence::meta_value(&meta),limits) is None);
-        assert(crate::verifier_structure_refinement::parents(crate::verifier_evidence::meta_value(&meta),limits));
-        assert(crate::verifier_structure_refinement::header_valid(crate::verifier_evidence::meta_value(&meta),limits));
+        reveal_with_fuel(crate::meta::parent_count,2);
+        assert(crate::verifier_structure_refinement::prefix_error(crate::admission::verifier_evidence::meta_value(&meta),limits) is None);
+        assert(crate::verifier_structure_refinement::parents(crate::admission::verifier_evidence::meta_value(&meta),limits));
+        assert(crate::verifier_structure_refinement::header_valid(crate::admission::verifier_evidence::meta_value(&meta),limits));
     }
     let constructed=Verifier::new(meta,&limits);assert(constructed is Ok);
     if let Ok(mut verifier)=constructed {
-        proof {reveal_with_fuel(crate::coverage_run::cost_prefix,2);assert(crate::coverage_run::cost_prefix(verifier.metadata().members@,1) == 1);}
+        proof {reveal_with_fuel(crate::admission::coverage_run::cost_prefix,2);assert(crate::admission::coverage_run::cost_prefix(verifier.metadata().members@,1) == 1);}
         let early=verifier.finish(0);assert(early == Err(Error::Protocol("decoder finished before every member")));
         let accepted=verifier.update(&[7u8,8u8]);assert(accepted is Ok);
         let refused=verifier.update(&[9u8,10u8]);assert(refused == Err(Error::Limit("canonical bytes")));

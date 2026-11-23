@@ -4,16 +4,16 @@
 //! and publication kernels. It assumes complete host delivery and binding,
 //! not termination or availability of an arbitrary streaming host.
 use crate::{
-    admission_session::Receipt, api_error::Error, bundle_meta::Limits, codec::{Codec,Concatenated,canonical_payloads},
-    export_cursor::ExportCursor, export_item::ExportItem, export_plan::ExportPlan, format_id::FormatId,
+    admission::session::Receipt, error::Error, meta::Limits, codec::{Codec,Concatenated,canonical_payloads},
+    history::export_cursor::ExportCursor, history::export_item::ExportItem, history::export_plan::ExportPlan, meta::FormatId,
     history::History,
     roundtrip_export::{self,export_fits,hashes,source_payloads}, roundtrip_file::{self,WireItem},
-    roundtrip_placement, roundtrip_verify, verifier_evidence::meta_value,
-    wire_header_encode,
+    roundtrip_placement, roundtrip_verify, admission::verifier_evidence::meta_value,
+    wire::header_encode as wire_header_encode,
 };
 use std::sync::Arc;
-use crate::received_dependencies::{dependency_set, external_refs};
-use crate::received_publication::handoff_draft_headroom;
+use crate::history::received_dependencies::{dependency_set, external_refs};
+use crate::history::received_publication::handoff_draft_headroom;
 use vstd::prelude::*;
 
 verus! {

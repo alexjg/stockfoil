@@ -1,7 +1,7 @@
 //! Actual allocator receipts and native I/O issuance. Atomic observations are
 //! conservative: these are normal-return safety, not fairness/success promises.
 use vstd::{prelude::*,resource::map::GhostPointsTo};
-use crate::{ticket_allocator::TicketAllocator,admission_io::{AdmissionIo,Kind,Reply,ReplyError,Ticket}};
+use crate::{admission::ticket_allocator::TicketAllocator,admission::io::{AdmissionIo,Kind,Reply,ReplyError,Ticket}};
 verus! {
 pub(crate) fn no_ticket_can_be_returned_from_a_saturated_counter() {
     let counter=TicketAllocator::new(u64::MAX);

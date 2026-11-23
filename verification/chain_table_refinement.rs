@@ -1,11 +1,11 @@
 //! Checked table updates establish the candidate model's complete-table layout.
 //! Storage now supplies these chain labels from its actual stored nodes.
 use vstd::prelude::*;
-use crate::clock::{NodeIdx, below};
-use crate::chain_tables::{self, valid, extension_preserves_layout};
-use crate::difference::tables_view;
+use crate::history::clock::{NodeIdx, below};
+use crate::history::chain_tables::{self, valid, extension_preserves_layout};
+use crate::history::difference::tables_view;
 use crate::candidate_refinement::{table_layout, members};
-use crate::tree::Clock;
+use crate::history::tree::Clock;
 
 verus! {
 

@@ -1,20 +1,20 @@
 //! Connect actual Document export assembly to the C3 consumer. Width,
 //! receiver limits, canonical stored payloads and binding are still explicit.
 use crate::{
-    admission_session::Receipt, bundle_meta::Limits, codec::{Concatenated,Codec,canonical_payloads},
-    document_export::{all_payloads_available, selected_payloads}, document_ingress::MemoryDocument,
-    export_cursor::ExportCursor, export_item::ExportItem, export_plan::ExportPlan,
-    export_receive_roundtrip::{admit_codec_exported, admitted_as_exported, destination_ready}, format_id::FormatId, history::History,
-    ledger_export::{PreparedExport,reconstructed_item}, member_shape::parent_count,
+    admission::session::Receipt, meta::Limits, codec::{Concatenated,Codec,canonical_payloads},
+    document::{all_payloads_available, selected_payloads, Document},
+    history::export_cursor::ExportCursor, history::export_item::ExportItem, history::export_plan::ExportPlan,
+    export_receive_roundtrip::{admit_codec_exported, admitted_as_exported, destination_ready}, meta::FormatId, history::History,
+    ledger::{PreparedExport,reconstructed_item}, meta::parent_count,
     roundtrip_export::{self, attested_plan, export_fits, hashes, source_payloads},
-    roundtrip_file::{self,WireItem}, wire_header_encode, wire_primitives,
+    roundtrip_file::{self,WireItem}, wire::header_encode as wire_header_encode, wire::primitives as wire_primitives,
 };
 use vstd::prelude::*;
 
 verus! {
 
 pub(crate) open spec fn document_round_trip_ready<S: Codec>(
-    source: &MemoryDocument<S>,
+    source: &Document<S>,
     receiver: &History,
     plan: &ExportPlan,
     cursor: &ExportCursor,
@@ -55,7 +55,7 @@ proof fn writer_shape(source: &History, plan: &ExportPlan, cursor: &ExportCursor
 /// Establish the public assembly's precondition from a real attested plan
 /// and explicit width bounds, not an assumed correct Ledger envelope.
 #[verifier::spinoff_prover]
-pub(crate) proof fn attested_document_export_ready<C>(source: &MemoryDocument<C>, plan: &ExportPlan, cursor: &ExportCursor, i: usize)
+pub(crate) proof fn attested_document_export_ready<C>(source: &Document<C>, plan: &ExportPlan, cursor: &ExportCursor, i: usize)
     requires source.ledger_view().history_view().topology.valid(),
         attested_plan(&source.ledger_view().history_view(),plan,cursor),
         source.ledger_view().history_view().export_item_ready(plan,i),
@@ -73,7 +73,7 @@ pub(crate) proof fn attested_document_export_ready<C>(source: &MemoryDocument<C>
 }
 
 #[verifier::spinoff_prover]
-proof fn actual_assembly_is_codec_file<S:Codec,R:Codec>(source: &MemoryDocument<S>, plan: &ExportPlan, i: usize,
+proof fn actual_assembly_is_codec_file<S:Codec,R:Codec>(source: &Document<S>, plan: &ExportPlan, i: usize,
     export: &PreparedExport, file: &WireItem, expected: &FormatId, codec: &R)
     requires source.document_export_outcome(plan,i,Ok((*export,file.bytes))),
         file.header_end == export.item.header.len(), file.header_payload_length == export.header_payload_length,
@@ -103,7 +103,7 @@ proof fn actual_assembly_is_codec_file<S:Codec,R:Codec>(source: &MemoryDocument<
     roundtrip_file::codec_pair_encodes_file(file,&*export.item.meta,payloads,expected.bytes_view(),&source.codec,codec);
 }
 
-pub(crate) open spec fn document_round_trip_result<S>(source: &MemoryDocument<S>, before: &History, after: &History,
+pub(crate) open spec fn document_round_trip_result<S>(source: &Document<S>, before: &History, after: &History,
     plan: &ExportPlan, i: usize, out: Option<Receipt>) -> bool
 {
     match out {
@@ -120,7 +120,7 @@ pub(crate) open spec fn document_round_trip_result<S>(source: &MemoryDocument<S>
 /// Refused assembly or an over-budget complete file leaves the destination
 /// untouched. This is not a transport or storage-durability theorem.
 #[verifier::spinoff_prover]
-pub(crate) fn export_document_round_trip_with_codecs<S:Codec,R:Codec>(source: &MemoryDocument<S>, receiver: &mut History,
+pub(crate) fn export_document_round_trip_with_codecs<S:Codec,R:Codec>(source: &Document<S>, receiver: &mut History,
     plan: &ExportPlan, cursor: &ExportCursor, i: usize, expected: &FormatId, codec: &R, limits: &Limits, handles: &[u64])
     -> (out: Option<Receipt>)
     requires document_round_trip_ready(source,old(receiver),plan,cursor,i,expected,*limits,handles@),
@@ -150,7 +150,7 @@ pub(crate) fn export_document_round_trip_with_codecs<S:Codec,R:Codec>(source: &M
 /// The original Concatenated theorem follows by discharging codec
 /// compatibility with the checked Concatenated contract.
 #[verifier::spinoff_prover]
-pub(crate) fn export_document_round_trip(source: &MemoryDocument<Concatenated>, receiver: &mut History,
+pub(crate) fn export_document_round_trip(source: &Document<Concatenated>, receiver: &mut History,
     plan: &ExportPlan, cursor: &ExportCursor, i: usize, limits: &Limits, handles: &[u64]) -> (out: Option<Receipt>)
     requires document_round_trip_ready(source,old(receiver),plan,cursor,i,&source.codec.format_view(),*limits,handles@),
     ensures document_round_trip_result(source,old(receiver),final(receiver),plan,i,out),

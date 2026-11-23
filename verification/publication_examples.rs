@@ -1,7 +1,7 @@
 //! Actual public publication callers, including successful nonempty growth.
 use vstd::prelude::*;
-use crate::{api_error::Error, author::Author, commit_hash::CommitHash,
-    history::History, history_data::{PayloadId, Signature}, ledger::Ledger, publication::Prepared};
+use crate::{error::Error, author::Author, commit_hash::CommitHash,
+    history::History, history::data::{PayloadId, Signature}, ledger::Ledger, history::publication::Prepared};
 verus! {
 
 pub(crate) fn public_publish(history:&mut History,prepared:Prepared,payload:PayloadId) {
@@ -23,7 +23,7 @@ pub(crate) fn public_publish(history:&mut History,prepared:Prepared,payload:Payl
     }
 }
 
-pub(crate) fn public_commit<O,Q>(ledger:&mut Ledger<O,Q>,prepared:Prepared,payload:PayloadId) {
+pub(crate) fn public_commit(ledger:&mut Ledger,prepared:Prepared,payload:PayloadId) {
     let ghost before = *ledger;
     let result = ledger.commit(prepared,payload);
     proof { ledger.commit_facts(&before,&prepared,payload,result); }
@@ -81,7 +81,7 @@ pub(crate) fn public_growth(author:Author,a:CommitHash,b:CommitHash)
 pub(crate) fn publish_then_sign(history: &mut History, prepared: Prepared, payload: PayloadId,
     signature: Signature)
     requires old(history).draft_admission_ready(),
-        crate::assembly::assembly_headroom(old(history).topology.nodes_view().len() + 1,
+        crate::history::assembly::assembly_headroom(old(history).topology.nodes_view().len() + 1,
             old(history).topology.ids_view().len() + prepared.parents@.len()),
     ensures final(history).draft_admission_ready(),
 {
@@ -95,9 +95,9 @@ pub(crate) fn publish_then_sign(history: &mut History, prepared: Prepared, paylo
         Ok(delivered) => {
             proof {
                 if delivered.newly_delivered {
-                    let idx = choose|idx: crate::clock::NodeIdx| history.topology.inserted(
+                    let idx = choose|idx: crate::history::clock::NodeIdx| history.topology.inserted(
                         before.topology, idx, hash, author, prepared.parents@, payload,
-                        crate::publication::depth_value(hash) as u8)
+                        crate::history::publication::depth_value(hash) as u8)
                             && history.drafts@ == before.drafts@.insert(idx);
                     assert(history.topology.nodes_view().len() == before.topology.nodes_view().len() + 1);
                     assert(history.topology.ids_view().len() == before.topology.ids_view().len() + prepared.parents.len());
@@ -114,7 +114,7 @@ pub(crate) fn publish_then_sign(history: &mut History, prepared: Prepared, paylo
     }
 }
 
-pub(crate) fn wrong_author<O,Q>(ledger:&mut Ledger<O,Q>,prepared:Prepared,payload:PayloadId)
+pub(crate) fn wrong_author(ledger:&mut Ledger,prepared:Prepared,payload:PayloadId)
     requires prepared.author != old(ledger).author,
 {
     let ghost before = *ledger;

@@ -2,7 +2,7 @@
 //! headroom and boundary-indices-in-range remain explicit caller premises.
 use vstd::prelude::*;
 use crate::{
-    history::History, clock::NodeIdx, fragment_refinement as model, storage,
+    history::History, history::clock::NodeIdx, fragment_refinement as model, history::storage,
 };
 verus! {
 broadcast use {vstd::seq::group_seq_lemmas, vstd::seq_lib::group_seq_properties};

@@ -1,6 +1,6 @@
 {
- "stockfoil/src/verified/stdlib.rs": {
-  "sha256": "b0059a31642157a8c741364054df192742bf9cf1887740a06e312bebf8730bf3",
+ "stockfoil/src/trusted/stdlib.rs": {
+  "sha256": "6c185a258d3d8e32ec5b7db919c45600082b11708cfed2085ed1f488a4311779",
   "contracts": [
    "AUTHOR-ROWS-TYPE-1",
    "AUTHOR-ROWS-NEW-1",
@@ -52,9 +52,9 @@
    "KEY-ORDER-1"
   ],
   "dependencies": {
-   "stockfoil/src/verified/author_key.rs": "de68aef94a03e6770615864e78d3e513b1d7e1f1a179a18ba7dd6c320130ad1e",
-   "stockfoil/src/verified/commit_hash.rs": "a7ed45e30d2e9a612d0220486f1d2e84ce7c4b292ab8309c26fdf12a95228530",
-   "stockfoil/src/verified/node_key.rs": "78178176d17e18d8e75b121db2bf325236f1d96ac691dbd60a7fd937fdd6745f"
+   "stockfoil/src/author.rs": "62ffe71d5d1f7324f1cd2cc3b363eeb178e7a3ed4fd4f56c65248ff76ea6131b",
+   "stockfoil/src/commit_hash.rs": "27b8b6a019ca607922e5aff9caa5e7af8ae5fa6a9f4b7ec4ce1ebbb55ea46d46",
+   "stockfoil/src/history/clock.rs": "e188b136af406a6120a4bba90d8819d95c9a572da4b81dc415cd234ef6b00138"
   }
  }
 }

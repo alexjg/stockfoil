@@ -1,10 +1,10 @@
 //! Corresponding application feedback through actual public completion calls.
 use vstd::prelude::*;
-use crate::{batch_protocol::{Batch,EventView}, checkpoint::Checkpoint, commit_hash::CommitHash,
+use crate::{materialize::batch::{Batch,EventView}, materialize::checkpoint::Checkpoint, commit_hash::CommitHash,
     history::History, history_equivalence as eq, ledger::Ledger,
-    materialization_driver::Materialization, materialization_source::Source,
-    materialization_feedback::{self as feedback,Applied,Pending},
-    materialization_complete as complete, materialization_corrections as corrections,
+    materialize::Materialization, materialize::source::Source,
+    materialize::feedback::{self as feedback,Applied,Pending},
+    materialize::complete as complete, materialize::corrections as corrections,
     replay_plan::{self,observations,same_counts,payload_bound}};
 
 verus! {
@@ -59,8 +59,8 @@ pub(crate) proof fn affected_same(a: &History,b: &History,x: &Checkpoint,y: &Che
 /// Pending report eligibility and source order depend only on semantic events.
 pub(crate) proof fn inventory_same(x: Seq<EventView<u64>>,y: Seq<EventView<u64>>)
     requires observations(x) == observations(y),
-    ensures crate::materialization_events::deliveries(x) == crate::materialization_events::deliveries(y),
-        crate::materialization_events::active_deliveries(x) == crate::materialization_events::active_deliveries(y),
+    ensures crate::materialize::events::deliveries(x) == crate::materialize::events::deliveries(y),
+        crate::materialize::events::active_deliveries(x) == crate::materialize::events::active_deliveries(y),
     decreases x.len(),
 {
     assert(observations(x).len() == x.len() && observations(y).len() == y.len());
@@ -101,7 +101,7 @@ pub(crate) proof fn rounds_same(a: &History,b: &History,x: &Pending,y: &Pending,
     let affected = corrections::affected(a,cx,x.corrected@,x.active@);
     if supports || affected.len() == 0 {
         let px = corrections::payload_hashes(ex); let py = corrections::payload_hashes(ey);
-        crate::materialization_plan::sorted_unique(px,py);
+        crate::materialize::plan::sorted_unique(px,py);
         assert(observations(ex) =~= observations(ey));
         assert forall|i: int| 0 <= i < ex.len() implies payload_bound(a,ex[i]) by {
             if i >= affected.len() { assert(rx.wanted@.to_set().contains(px[i-affected.len()])); }
@@ -116,7 +116,7 @@ pub(crate) proof fn rounds_same(a: &History,b: &History,x: &Pending,y: &Pending,
     }
     assert(nx.next.follow_view().same(&ny.next.follow_view()));
     assert(nx.next.cursor_view().same(&ny.next.cursor_view()));
-    assert(crate::checkpoint::same_progress(nx.next.progress_view(),ny.next.progress_view()));
+    assert(crate::materialize::checkpoint::same_progress(nx.next.progress_view(),ny.next.progress_view()));
     assert(nx.next.same(&ny.next));
     assert(nx.delivered@ == ny.delivered@ && nx.active@ == ny.active@ && nx.corrected@ == ny.corrected@);
     assert(nx.restart == ny.restart);
@@ -135,7 +135,7 @@ pub(crate) open spec fn room(driver: &Materialization,report: &Applied) -> bool 
     &&& pending.counts.retracted + pending.active.len() <= usize::MAX
 }
 
-pub(crate) proof fn no_body_error(before: &Materialization,history: &History,report: &Applied,error: crate::api_error::Error,snapshot: &Checkpoint)
+pub(crate) proof fn no_body_error(before: &Materialization,history: &History,report: &Applied,error: crate::error::Error,snapshot: &Checkpoint)
     requires room(before,report),complete::body_error(before,history,report,error,snapshot),
     ensures false,
 {
@@ -179,7 +179,7 @@ proof fn affected_rejections_same(history: &History,x: &Checkpoint,y: &Checkpoin
 }
 
 /// A default acknowledgement after a correction round publishes, including reset captures.
-pub(crate) fn acknowledge_quiet<O,Q>(driver: &mut Materialization,ledger: &Ledger<O,Q>,batch: Batch)
+pub(crate) fn acknowledge_quiet(driver: &mut Materialization,ledger: &Ledger,batch: Batch)
     requires old(driver).guard_valid(&ledger.history_view()),old(driver).protocol.accepts(&batch),quiet(old(driver),&ledger.history_view()),
     ensures old(driver).source_consistent() ==> final(driver).source_consistent(),
         old(driver).checkpoint_consistent() ==> final(driver).checkpoint_consistent(),
@@ -226,8 +226,8 @@ pub(crate) fn acknowledge_quiet<O,Q>(driver: &mut Materialization,ledger: &Ledge
 
 /// Arbitrary corresponding valid feedback, including cascading rejection and reset.
 /// Returns only successful completion outcomes; success follows from validity and room.
-pub(crate) fn complete_pair<OA,QA,OB,QB>(left: &mut Materialization,right: &mut Materialization,
-    a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,x: Batch,y: Batch,rx: Applied,ry: Applied)
+pub(crate) fn complete_pair(left: &mut Materialization,right: &mut Materialization,
+    a: &Ledger,b: &Ledger,x: Batch,y: Batch,rx: Applied,ry: Applied)
     -> (out: (Option<Batch>,Option<Batch>))
     requires eq::compatible(&a.history_view(),&b.history_view()),
         old(left).guard_valid(&a.history_view()),old(right).guard_valid(&b.history_view()),
@@ -304,14 +304,14 @@ pub(crate) fn complete_pair<OA,QA,OB,QB>(left: &mut Materialization,right: &mut 
     (first.unwrap(),second.unwrap())
 }
 
-pub(crate) open spec fn planned<O,Q>(driver: &Materialization,ledger: &Ledger<O,Q>,batch: &Batch,
+pub(crate) open spec fn planned(driver: &Materialization,ledger: &Ledger,batch: &Batch,
     checkpoint: &Checkpoint,supports: bool,budget: usize) -> bool {
     exists|before: Materialization| before.fresh() && before.checkpoint_view().same(checkpoint) && before.supports_visibility() == supports
         && driver.plan_outcome(&before,ledger,budget,Ok(Some(*batch))) && driver.plan_errors(&before,ledger,budget,Ok(Some(*batch)))
 }
 
 /// Public serialized checkpoint, independent ledgers and their first pending batches.
-pub(crate) fn paired_resume_plan<OA,QA,OB,QB>(a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,checkpoint: &Checkpoint,
+pub(crate) fn paired_resume_plan(a: &Ledger,b: &Ledger,checkpoint: &Checkpoint,
     supports: bool,budget: usize) -> (out: (Materialization,Materialization,Batch,Batch))
     requires eq::equivalent(&a.history_view(),&b.history_view()),replay_plan::resumable(&a.history_view(),checkpoint),budget > 0,
     ensures out.0.source_consistent() && out.0.checkpoint_consistent() && out.0.counters_consistent(),
@@ -333,7 +333,7 @@ pub(crate) fn paired_resume_plan<OA,QA,OB,QB>(a: &Ledger<OA,QA>,b: &Ledger<OB,QB
     paired_resume_compatible(a,b,checkpoint,supports,budget)
 }
 
-pub(crate) fn paired_resume_compatible<OA,QA,OB,QB>(a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,checkpoint: &Checkpoint,
+pub(crate) fn paired_resume_compatible(a: &Ledger,b: &Ledger,checkpoint: &Checkpoint,
     supports: bool,budget: usize) -> (out: (Materialization,Materialization,Batch,Batch))
     requires eq::compatible(&a.history_view(),&b.history_view()),replay_plan::resumable(&a.history_view(),checkpoint),replay_plan::resumable(&b.history_view(),checkpoint),budget > 0,
     ensures out.0.source_consistent() && out.0.checkpoint_consistent() && out.0.counters_consistent(),
@@ -376,8 +376,8 @@ pub(crate) fn paired_resume_compatible<OA,QA,OB,QB>(a: &Ledger<OA,QA>,b: &Ledger
 
 /// Generic feedback round followed by a default acknowledgement of any follow-up.
 /// Callers may instead use complete_pair repeatedly to provide further reports.
-pub(crate) fn feedback_then_publish<OA,QA,OB,QB>(left: &mut Materialization,right: &mut Materialization,
-    a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,x: Batch,y: Batch,rx: Applied,ry: Applied)
+pub(crate) fn feedback_then_publish(left: &mut Materialization,right: &mut Materialization,
+    a: &Ledger,b: &Ledger,x: Batch,y: Batch,rx: Applied,ry: Applied)
     requires eq::compatible(&a.history_view(),&b.history_view()),
         old(left).guard_valid(&a.history_view()),old(right).guard_valid(&b.history_view()),
         complete::report_valid(old(left),&a.history_view(),&x,&rx),complete::report_valid(old(right),&b.history_view(),&y,&ry),

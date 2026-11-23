@@ -1,7 +1,7 @@
 //! Conditions still to be maintained by the production pending-chain scheduler.
 //! Queue operations are production code; this module adds conditional progress/order theorems.
 use vstd::prelude::*;
-use crate::{clock::NodeIdx, commit_hash::CommitHash, schedule_queues::{self, Queues, ReadyKey}, graph};
+use crate::{history::clock::NodeIdx, commit_hash::CommitHash, history::schedule_queues::{self, Queues, ReadyKey}, graph};
 
 verus! {
 
@@ -63,7 +63,7 @@ pub(crate) fn pop_with_scheduler_invariant(queues: &mut Queues,
     requires complete_frontiers(old(queues), frontiers), !frontiers.is_empty(),
         ready_matches(old(queues), g, selected, hashes),
     ensures out is Some, eligible(g, selected, out.unwrap().1), out.unwrap().0 == hashes[out.unwrap().1],
-        forall|n: NodeIdx| eligible(g, selected, n) ==> crate::stdlib::ready_le(out.unwrap(), (hashes[n], n)),
+        forall|n: NodeIdx| eligible(g, selected, n) ==> crate::trusted::stdlib::ready_le(out.unwrap(), (hashes[n], n)),
         !final(queues).queued(out.unwrap().1), final(queues).valid(),
 {
     proof { some_frontier_ready(queues, frontiers); }
@@ -110,8 +110,8 @@ pub fn ready_order_and_waiter_lifecycle() {
     assert(queues.ready().contains((low, b)));
     let first = queues.pop_ready();
     assert(first is Some);
-    assert(crate::stdlib::ready_le(first.unwrap(), (low, b)));
-    assert(!crate::stdlib::hash_less(high, low));
+    assert(crate::trusted::stdlib::ready_le(first.unwrap(), (low, b)));
+    assert(!crate::trusted::stdlib::hash_less(high, low));
     assert(first == Some((low, b)));
     let none = queues.take_waiters(b);
     assert(none@.len() == 0);
@@ -145,8 +145,8 @@ pub fn equal_hash_tie_breaks_by_node() {
     assert(queues.ready().contains((hash, a)));
     let first = queues.pop_ready();
     assert(first is Some);
-    assert(crate::stdlib::ready_le(first.unwrap(), (hash, a)));
-    assert(!crate::stdlib::hash_less(hash, hash));
+    assert(crate::trusted::stdlib::ready_le(first.unwrap(), (hash, a)));
+    assert(!crate::trusted::stdlib::hash_less(hash, hash));
     assert(first == Some((hash, a)));
     let second = queues.pop_ready();
     assert(second == Some((hash, b)));

@@ -2,10 +2,10 @@
 //! coordinates. Relabel paths in the depth cut, then transfer the inclusive
 //! ancestry difference over the resulting boundary hashes.
 use crate::{
-    clock::NodeIdx, commit_hash::CommitHash, commits, fragment_refinement as fragment, graph,
-    history::History, history_data::{FragmentRange, ItemId}, history_equivalence as eq,
+    history::clock::NodeIdx, commit_hash::CommitHash, history::commits, fragment_refinement as fragment, graph,
+    history::History, history::data::{FragmentRange, ItemId}, history_equivalence as eq,
     placement_refinement as walk, received_placement_refinement as placement,
-    storage, storage_refinement::{parent_set, stored_parent_set}, received_placement::boundary_indices,
+    history::storage, storage_refinement::{parent_set, stored_parent_set}, history::received_placement::boundary_indices,
 };
 use vstd::prelude::*;
 
@@ -53,8 +53,8 @@ proof fn same_depth(a: &History, b: &History, hash: CommitHash)
     a.stored_depth_facts(); b.stored_depth_facts();
     assert(a.topology.nodes_view()[eq::index(a,hash)].hash == hash);
     assert(b.topology.nodes_view()[eq::index(b,hash)].hash == hash);
-    assert(a.topology.nodes_view()[eq::index(a,hash)].depth == crate::publication::depth_value(hash));
-    assert(b.topology.nodes_view()[eq::index(b,hash)].depth == crate::publication::depth_value(hash));
+    assert(a.topology.nodes_view()[eq::index(a,hash)].depth == crate::history::publication::depth_value(hash));
+    assert(b.topology.nodes_view()[eq::index(b,hash)].depth == crate::history::publication::depth_value(hash));
 }
 
 /// Relabel the cut graph by hash. The recursion follows the source order,
@@ -198,7 +198,7 @@ pub(crate) proof fn members_deterministic(a: &History, b: &History, range: Fragm
 #[verifier::spinoff_prover]
 proof fn selection_projection(history: &History, head: NodeIdx, range: &FragmentRange, members: Seq<NodeIdx>)
     requires history.topology.valid(), history.known(range.head), head == history.read_state().hashes[range.head],
-        crate::canonical_order::bounded(&history.topology, members.to_set()),
+        crate::history::canonical_order::bounded(&history.topology, members.to_set()),
         forall|n:NodeIdx| #[trigger] members.contains(n) == fragment::member_index_by_hashes(history, head, range.boundary@, n@ as int),
     ensures commits::project(&history.topology, members.to_set()) == member_hashes(history, *range),
 {
@@ -234,7 +234,7 @@ fn select(history: &History, head: CommitHash, level: usize) -> (out: (FragmentR
     let range = FragmentRange { head, boundary };
     proof {
         history.members_hash_form(idx, level, limits@, range.boundary@, members@);
-        assert(crate::canonical_order::bounded(&history.topology,members@.to_set())) by {
+        assert(crate::history::canonical_order::bounded(&history.topology,members@.to_set())) by {
             assert forall|n:NodeIdx| members@.to_set().contains(n) implies n@ < history.topology.nodes_view().len() by {
                 let i = members@.lemma_contains_to_index(n);
                 assert(members@[i] == n);
@@ -254,11 +254,11 @@ pub(crate) fn select_from_equivalent_histories(a: &History, b: &History, head: C
         roots(a,head).len() + a.topology.ids_view().len() <= usize::MAX,
         roots(b,head).len() + b.topology.ids_view().len() <= usize::MAX,
     ensures out.0.0.head == head,
-        out.0.0.boundary@ == fragment::boundary_hashes(a, a.read_state().hashes[head], crate::publication::depth_value(head) as usize),
-        crate::received_publish::same_item(ItemId::Fragment(out.0.0), ItemId::Fragment(out.1.0)),
+        out.0.0.boundary@ == fragment::boundary_hashes(a, a.read_state().hashes[head], crate::history::publication::depth_value(head) as usize),
+        crate::history::received_publish::same_item(ItemId::Fragment(out.0.0), ItemId::Fragment(out.1.0)),
         commits::project(&a.topology, out.0.1@.to_set()) == commits::project(&b.topology, out.1.1@.to_set()),
 {
-    let level = crate::publication::depth(&head) as usize;
+    let level = crate::history::publication::depth(&head) as usize;
     let left = select(a, head, level);
     let right = select(b, head, level);
     proof {

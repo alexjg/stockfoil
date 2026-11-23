@@ -3,13 +3,13 @@
 //! A transport may choose a schedule or supply additional bootstrap items;
 //! no theorem here assumes Sedimentree's selection is sufficient.
 use crate::{
-    certificate_recording::key_of, commit_hash::CommitHash,
-    export_cursor::{ExportCursor,item_view}, export_item::{self,ExportItem},
-    export_members, export_plan::ExportPlan, export_receive_roundtrip::admitted_as_exported,
-    history::History, history_data::{ItemId,Key}, history_equivalence as eq,
-    received_dependencies::{dependency_set,external_refs}, received_readiness,
+    history::certificate_recording::key_of, commit_hash::CommitHash,
+    history::export_cursor::{ExportCursor,item_view}, history::export_item::{self,ExportItem},
+    history::export_members, history::export_plan::ExportPlan, export_receive_roundtrip::admitted_as_exported,
+    history::History, history::data::{ItemId,Key}, history_equivalence as eq,
+    history::received_dependencies::{dependency_set,external_refs}, history::received_readiness,
     queue::{Entry,Queue}, roundtrip_export::hashes,
-    ledger_drain::{self, DrainBudget, Drained}, ledger_staging::{StagedBind, staging_ready},
+    ledger::drain::{self as ledger_drain, DrainBudget, Drained}, ledger::staging::{StagedBind, staging_ready},
 };
 use vstd::prelude::*;
 
@@ -58,7 +58,7 @@ pub(crate) open spec fn graph_includes(source: &History, receiver: &History) -> 
 }
 
 #[verifier::spinoff_prover]
-proof fn reconstructed_member_hashes(source: &History, id: ItemId, item: &ExportItem, members: Seq<crate::clock::NodeIdx>)
+proof fn reconstructed_member_hashes(source: &History, id: ItemId, item: &ExportItem, members: Seq<crate::history::clock::NodeIdx>)
     requires source.topology.valid(), export_members::canonical_members(source,id,members),
         item.members.len() == members.len(),
         forall|i:int| #![trigger item.members[i]] 0 <= i < members.len() ==> item.members[i] == export_item::pair_at(source,members[i]),
@@ -95,11 +95,11 @@ proof fn reconstructed_member_hashes(source: &History, id: ItemId, item: &Export
 }
 
 #[verifier::spinoff_prover]
-pub(crate) proof fn reconstructed_covers_certificate(source: &History, cert: &crate::history_data::Certificate, item: &ExportItem)
+pub(crate) proof fn reconstructed_covers_certificate(source: &History, cert: &crate::history::data::Certificate, item: &ExportItem)
     requires source.topology.valid(), export_item::reconstructed(source,cert,item),
     ensures hashes(item).to_set() == certificate_members(source,cert.id),
 {
-    let members = choose|m:Seq<crate::clock::NodeIdx>| export_members::canonical_members(source,cert.id,m)
+    let members = choose|m:Seq<crate::history::clock::NodeIdx>| export_members::canonical_members(source,cert.id,m)
         && export_item::item_matches_members(source,cert,m,item);
     reconstructed_member_hashes(source,cert.id,item,members);
 }
@@ -127,7 +127,7 @@ proof fn slot_covers_certificate(source: &History, plan: &ExportPlan, cursor: &E
     assert(stored == cert);
     let item = &items[i];
     source.export_item_facts(plan,i as usize,item);
-    let members = choose|m:Seq<crate::clock::NodeIdx>| export_members::canonical_members(source,cert.id,m)
+    let members = choose|m:Seq<crate::history::clock::NodeIdx>| export_members::canonical_members(source,cert.id,m)
         && export_item::item_matches_members(source,cert,m,item);
     reconstructed_member_hashes(source,cert.id,item,members);
     i
@@ -166,7 +166,7 @@ pub(crate) proof fn installed_snapshot_includes_graph(source: &History, receiver
 }
 
 #[verifier::spinoff_prover]
-proof fn receipt_installs(source: &History, receiver: &History, item: &ExportItem, receipt: crate::admission_session::Receipt)
+proof fn receipt_installs(source: &History, receiver: &History, item: &ExportItem, receipt: crate::admission::session::Receipt)
     requires admitted_as_exported(source,receiver,item,receipt),
     ensures installed(source,receiver,hashes(item).to_set()),
 {
@@ -182,7 +182,7 @@ proof fn receipt_installs(source: &History, receiver: &History, item: &ExportIte
 
 #[verifier::spinoff_prover]
 pub(crate) proof fn matching_receipts_install_snapshot(source: &History, receiver: &History, plan: &ExportPlan,
-    cursor: &ExportCursor, items: Seq<ExportItem>, receipts: Seq<crate::admission_session::Receipt>)
+    cursor: &ExportCursor, items: Seq<ExportItem>, receipts: Seq<crate::admission::session::Receipt>)
     requires source.topology.valid(), source.attested_core(), plan.captures(source,cursor), exact_items(source,plan,items),
         kept_installed(source,receiver,cursor), receipts.len() == items.len(),
         forall|i:int| #![trigger items[i]] 0 <= i < items.len() ==> admitted_as_exported(source,receiver,&items[i],receipts[i]),
@@ -200,7 +200,7 @@ pub(crate) proof fn matching_receipts_install_snapshot(source: &History, receive
 #[verifier::spinoff_prover]
 pub(crate) proof fn installed_replay_includes_graph(source: &History, receiver: &History, plan: &ExportPlan, items: Seq<ExportItem>)
     requires source.topology.valid(), source.attested_core(), source.replay_plan(plan),
-        crate::replay_export::planned_items(source,plan,items),
+        crate::history::replay_export::planned_items(source,plan,items),
         forall|i:int| #![trigger items[i]] 0 <= i < items.len() ==> installed(source,receiver,hashes(&items[i]).to_set()),
     ensures graph_includes(source,receiver),
 {
@@ -216,7 +216,7 @@ pub(crate) proof fn installed_replay_includes_graph(source: &History, receiver: 
         let i = source.replay_plan_keeps_certificate(plan,key);
         let cert = &*inv[key];
         let item = &items[i];
-        let members = choose|m:Seq<crate::clock::NodeIdx>| export_members::canonical_members(source,cert.id,m)
+        let members = choose|m:Seq<crate::history::clock::NodeIdx>| export_members::canonical_members(source,cert.id,m)
             && export_item::item_matches_members(source,cert,m,item);
         reconstructed_member_hashes(source,cert.id,item,members);
         assert(hashes(item).to_set().contains(h));
@@ -262,10 +262,10 @@ pub(crate) open spec fn dependency_schedule(initial: &History, items: Seq<Export
 
 /// Match the decoded identity, member order and dependencies of an
 /// authenticated operation to the corresponding offered artifact.
-pub(crate) open spec fn matches_export(op: crate::admission_value::Admission, item: &ExportItem) -> bool {
+pub(crate) open spec fn matches_export(op: crate::admission::Admission, item: &ExportItem) -> bool {
     let verified = op.driver_view().session_view().verified_view();
     &&& verified is Some
-    &&& crate::received_publish::same_item(verified.unwrap().meta.id,item.meta.id)
+    &&& crate::history::received_publish::same_item(verified.unwrap().meta.id,item.meta.id)
     &&& verified.unwrap().hashes.contents() == hashes(item)
     &&& received_readiness::dependencies(&*verified.unwrap()) == item_dependencies(item)
 }

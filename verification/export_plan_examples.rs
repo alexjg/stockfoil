@@ -1,6 +1,6 @@
 //! The verified acknowledgement mechanism composes with the public cursor
 //! codec, independent of which items were chosen when the plan was built.
-use crate::{export_cursor::{CursorItem, ExportCursor}, export_plan::ExportPlan, history::History};
+use crate::{history::export_cursor::{CursorItem, ExportCursor}, history::export_plan::ExportPlan, history::History};
 use vstd::prelude::*;
 
 verus! {

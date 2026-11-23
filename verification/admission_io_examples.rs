@@ -1,7 +1,7 @@
 //! Actual per-request matching/read/split/cursor consumers. Global allocation,
 //! wire interpretation and whole outer Admission/History routing are not assumed.
 use vstd::prelude::*;
-use crate::{admission_io::{AdmissionIo,Kind,Reply,ReplyError,Ticket},bundle_meta::Limits};
+use crate::{admission::io::{AdmissionIo,Kind,Reply,ReplyError,Ticket},meta::Limits};
 verus! {
 pub(crate) fn stale_and_wrong_kind_do_not_consume_request() {
     let mut io=AdmissionIo::new();
@@ -24,7 +24,7 @@ pub(crate) fn stale_and_wrong_kind_do_not_consume_request() {
 }
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
-pub(crate) fn matched_decoded_arguments(io: &mut AdmissionIo,body: &mut crate::admission_body::AdmissionBody,ticket: u64,capacity: usize,consumed: usize,output: &[u8],status: crate::admission_body::DecodeStatus) -> (out: Result<(),crate::api_error::Error>)
+pub(crate) fn matched_decoded_arguments(io: &mut AdmissionIo,body: &mut crate::admission::body::AdmissionBody,ticket: u64,capacity: usize,consumed: usize,output: &[u8],status: crate::admission::body::DecodeStatus) -> (out: Result<(),crate::error::Error>)
     requires old(io).body_valid(old(body)),!old(io).failed(),old(io).pending() is None,
         old(io).counters().requests < u64::MAX,
     ensures final(io).body_valid(final(body)),

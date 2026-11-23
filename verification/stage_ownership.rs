@@ -1,7 +1,7 @@
 //! Staging tokens are counted, not unique among parked admissions. Identical
 //! copies may share a token; every stored or returned operation owns one
 //! reference. These lemmas do not assume any host binding behavior.
-use crate::{api_error::Error, history::History, queue::{self, Entry, PushedStaged, Queue, QueueNext}};
+use crate::{error::Error, history::History, queue::{self, Entry, PushedStaged, Queue, QueueNext}};
 use vstd::prelude::*;
 
 verus! {

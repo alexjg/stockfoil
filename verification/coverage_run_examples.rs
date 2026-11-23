@@ -2,7 +2,7 @@
 //! Graph coverage and retained-subset coverage/antichain guarantees are derived;
 //! native row extraction and full Verifier/Admission provenance remain separate.
 use vstd::prelude::*;
-use crate::{coverage_index::{Coverage,CoverageIndex},coverage_run as run, coverage_semantics as meaning, coverage_certificate as cert, member_shape::{MemberShape,links_valid},signature_rows::Evidence};
+use crate::{admission::coverage_index::{Coverage,CoverageIndex},admission::coverage_run as run, coverage_semantics as meaning, coverage_certificate as cert, meta::{MemberShape,links_valid},admission::signature_rows::Evidence};
 verus! {
 proof fn set_count_bound<A>(s: Seq<A>)
     ensures s.to_set().len() <= s.len(),
@@ -21,14 +21,14 @@ pub(crate) proof fn author_count_bound(index: &CoverageIndex,members: Seq<Member
     requires index.matches(members,evidence),
     ensures index.authors.len() <= members.len(),
 {
-    let keys=index.authors@.map(|i: int,a: crate::author::Author| crate::coverage_index::key(a));
+    let keys=index.authors@.map(|i: int,a: crate::author::Author| crate::admission::coverage_index::key(a));
     assert(keys.no_duplicates()) by {
         assert forall|a: int,b: int| 0 <= a < b < keys.len() implies keys[a] != keys[b] by {
             assert(index.authors@[a] != index.authors@[b]);
         }
     }
     keys.unique_seq_to_set();
-    let inputs=crate::coverage_index::member_authors(members);
+    let inputs=crate::admission::coverage_index::member_authors(members);
     set_count_bound(inputs);
 }
 pub(crate) proof fn finished(state: &Coverage,members: Seq<MemberShape>)
@@ -108,17 +108,17 @@ pub(crate) proof fn new_bit_is_real_original_row(index: &CoverageIndex,members: 
     let j=choose|j: int| 0 <= j < index.rows.len() && index.rows@[j].0/64 == pass
         && index.rows@[j].1 == member && index.rows@[j].0%64 == owner%64;
     let scheduled=index.rows@[j];
-    crate::coverage_index::same_group_bit(scheduled.0,owner);
+    crate::admission::coverage_index::same_group_bit(scheduled.0,owner);
     assert(scheduled.2 < evidence.len());
 }
 /// Actual signature checks, actual constructor, and actual first transition.
 /// For the single-member graph no inherited bit can conceal a missing own row.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
-pub(crate) fn checked_single_member(members: &[MemberShape],hashes: &[crate::commit_hash::CommitHash],evidence: &[Evidence]) -> (out: Result<bool,crate::api_error::Error>)
+pub(crate) fn checked_single_member(members: &[MemberShape],hashes: &[crate::commit_hash::CommitHash],evidence: &[Evidence]) -> (out: Result<bool,crate::error::Error>)
     requires members.len() == 1, hashes.len() == 1, links_valid(members@), run::cost_prefix(members@,1) <= usize::MAX,
     ensures out == Ok(true) ==> exists|r: int| 0 <= r < evidence.len() && evidence[r].author == members[0].author
-        && evidence[r].member == 0 && crate::signature_rows::row_accepted(hashes@,evidence[r]),
+        && evidence[r].member == 0 && crate::admission::signature_rows::row_accepted(hashes@,evidence[r]),
 {
     crate::signature_examples::drain_all_rows(hashes,evidence,0)?;
     let mut state=Coverage::from_members(members,evidence);
@@ -127,17 +127,17 @@ pub(crate) fn checked_single_member(members: &[MemberShape],hashes: &[crate::com
         assert(state.index.author_of@[0] < state.index.authors.len());
         assert(state.index.authors.len() == 1 && state.index.author_of@[0] == 0);
         assert forall|r: int| 0 <= r < evidence.len() implies evidence[r].member < members.len() by {
-            assert(crate::signature_rows::row_accepted(hashes@,evidence[r]));
+            assert(crate::admission::signature_rows::row_accepted(hashes@,evidence[r]));
         }
         run::initialized_coherent(&state,members@,evidence@);
-        crate::coverage_bits::zero_bit(0);
+        crate::admission::coverage_bits::zero_bit(0);
     }
     let accepted=state.visit_member(members).is_ok();
     proof {
         if accepted {
             new_bit_is_real_original_row(&state.index,members@,evidence@,0,0,0);
             let r=choose|r: int| 0 <= r < evidence.len() && evidence[r].member == 0 && evidence[r].author == state.index.authors@[0];
-            assert(crate::signature_rows::row_accepted(hashes@,evidence[r]));
+            assert(crate::admission::signature_rows::row_accepted(hashes@,evidence[r]));
         }
     }
     Ok(accepted)
@@ -153,7 +153,7 @@ pub(crate) fn missing_single_member_witness() {
         assert(state.index.author_of@[0] < state.index.authors.len());
         assert(state.index.authors.len() == 1 && state.index.author_of@[0] == 0);
         run::initialized_coherent(&state,members@,evidence@);
-        crate::coverage_bits::zero_bit(0);
+        crate::admission::coverage_bits::zero_bit(0);
         assert(!run::site_seed(state.index.rows@,0,0,0));
         reveal_with_fuel(run::cost_prefix,2); assert(run::cost_prefix(members@,1) == 1);
     }

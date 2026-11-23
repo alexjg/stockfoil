@@ -1,7 +1,7 @@
 //! A real saturated allocator cannot issue an ID; its storage is still an atomic.
 use vstd::prelude::*;
 use vstd::resource::Loc;
-use crate::identity::{Allocator, Identity};
+use crate::history::identity::{Allocator, Identity};
 
 verus! {
 

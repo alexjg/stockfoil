@@ -1,7 +1,7 @@
 //! Actual planning-to-emission consumers, with no caller validity premises.
 use vstd::prelude::*;
-use crate::{api_error::Error, change_plan::{self, Changes, Change, Batch}, commit_hash::CommitHash,
-    history::History, view::{ViewPoint, MaterializationCursor}};
+use crate::{error::Error, history::change_plan::{self, Changes, Change, Batch}, commit_hash::CommitHash,
+    history::History, materialize::view::{ViewPoint, MaterializationCursor}};
 
 verus! {
 
@@ -9,7 +9,7 @@ pub(crate) fn arbitrary_batch(history: &History, changes: &mut Changes, out: &mu
     ensures final(out)@.take(old(out)@.len() as int) == old(out)@,
         final(changes).selected().subset_of(old(changes).selected()),
         forall|i: int| old(out)@.len() <= i < final(out)@.len() ==>
-            crate::events::after(final(out)@[i].visibility) == old(changes).after_members().contains(final(out)@[i].hash),
+            crate::history::events::after(final(out)@[i].visibility) == old(changes).after_members().contains(final(out)@[i].hash),
 {
     let ghost initial = *changes;
     let ghost prefix = out@;
@@ -19,7 +19,7 @@ pub(crate) fn arbitrary_batch(history: &History, changes: &mut Changes, out: &mu
         Ok(_) => {
             let ghost added = out@.skip(prefix.len() as int);
             assert forall|i: int| prefix.len() <= i < out@.len() implies
-                crate::events::after(out@[i].visibility) == initial.after_members().contains(out@[i].hash) by {
+                crate::history::events::after(out@[i].visibility) == initial.after_members().contains(out@[i].hash) by {
                 assert(out@[i] == added[i - prefix.len()]);
             }
         },

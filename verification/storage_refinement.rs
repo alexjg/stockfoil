@@ -1,8 +1,8 @@
 //! The parent-edge graph and chain labels are projections of stored nodes.
 use vstd::prelude::*;
-use crate::clock::NodeIdx;
-use crate::storage::{self, Node, parents};
-use crate::{graph, difference::tables_view};
+use crate::history::clock::NodeIdx;
+use crate::history::storage::{self, Node, parents};
+use crate::{graph, history::difference::tables_view};
 
 verus! {
 
@@ -159,7 +159,7 @@ pub fn stored_fork_and_merge() {
     assert(graph_of(nodes@, ids@)[3].contains(1));
     assert(graph_of(nodes@, ids@)[3].contains(2));
     assert(!graph_of(nodes@, ids@)[3].contains(3));
-    assert(crate::chain_tables::table_layout(tables_view(tables@), storage::labels(nodes@)));
+    assert(crate::history::chain_tables::table_layout(tables_view(tables@), storage::labels(nodes@)));
 }
 
 } // verus!

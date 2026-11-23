@@ -1,7 +1,7 @@
 //! Consumers of real wire primitive/header-decision bodies, not an assumed
 //! parsed/verified gate. Complete metadata/RLE decoding is a later milestone.
 use vstd::prelude::*;
-use crate::{api_error::Error,bundle_meta::Limits,reader::Reader,admission_io::{AdmissionIo,Kind,Reply,Ticket},wire_primitives::*,wire_prefix_refinement::*};
+use crate::{error::Error,meta::Limits,wire::reader::Reader,admission::io::{AdmissionIo,Kind,Reply,Ticket},wire::primitives::*,wire_prefix_refinement::*};
 verus! {
 broadcast use {vstd::seq::group_seq_lemmas,vstd::seq_lib::group_seq_properties};
 pub(crate) fn number_means_minimal_base128(bytes: &[u8],width: usize) -> (out: usize)

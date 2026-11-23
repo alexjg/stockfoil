@@ -1,9 +1,9 @@
 //! Consumers of actual received canonical-byte hashing and the public local API.
 //! No hash injectivity or signature validity is needed for these correspondences.
 use vstd::prelude::*;
-use crate::{author::Author, commit_hash::CommitHash, history::History, history_data::ItemId,
-    member_hashes::MemberHashes, member_shape::{self,MemberShape},
-    received_hashing::{MemberPayload,parents_available}};
+use crate::{author::Author, commit_hash::CommitHash, history::History, history::data::ItemId,
+    admission::member_hashes::MemberHashes, meta::{self as member_shape,MemberShape},
+    admission::received_hashing::{MemberPayload,parents_available}};
 
 verus! {
 #[verifier::spinoff_prover]
@@ -24,7 +24,7 @@ pub(crate) fn agrees_with_public_local_builder(history: &History, previous: &mut
     local.update(first); local.update(second);
     let prepared=local.finish();
     proof { prepared.identity_facts(shape.author,parent_values,
-        crate::commit_builder::identity(shape.author,parent_values,first@+second@)); }
+        crate::history::commit_builder::identity(shape.author,parent_values,first@+second@)); }
     let mut received=MemberPayload::new();
     let a=received.update(first,u64::MAX); assert(a is Ok);
     let b=received.update(second,u64::MAX); assert(b is Ok);
@@ -57,8 +57,8 @@ pub(crate) fn arbitrary_chunk_partition(author: Author, first: &[u8], second: &[
     assert(member_shape::resolved_parents(right.contents(),shape) =~= Seq::<CommitHash>::empty());
     let hx=x.end_member(&shape,&mut left,&id).unwrap();
     let hy=y.end_member(&shape,&mut right,&id).unwrap();
-    assert(hx == crate::commit_builder::identity(author,Seq::empty(),bytes));
-    assert(hy == crate::commit_builder::identity(author,Seq::empty(),bytes));
+    assert(hx == crate::history::commit_builder::identity(author,Seq::empty(),bytes));
+    assert(hy == crate::history::commit_builder::identity(author,Seq::empty(),bytes));
     assert(hx == hy);
 }
 
@@ -81,7 +81,7 @@ pub(crate) fn repeated_identity_is_rejected_without_injectivity() {
     stream.update(&[42u8,7u8],10).unwrap();
     assert(stream.current_bytes() =~= seq![42u8,7u8]);
     assert(member_shape::resolved_parents(hashes.contents(),shape) =~= Seq::<CommitHash>::empty());
-    let ghost expected=crate::commit_builder::identity(shape.author,Seq::empty(),seq![42u8,7u8]);
+    let ghost expected=crate::history::commit_builder::identity(shape.author,Seq::empty(),seq![42u8,7u8]);
     let first=stream.end_member(&shape,&mut hashes,&id).unwrap();
     assert(first == expected);
     assert(hashes.contents().len() == 1);

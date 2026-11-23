@@ -27,9 +27,9 @@
 
 use crate::{
     author::Author,
-    blake3_boundary,
+    trusted::blake3_boundary,
     commit_hash::CommitHash,
-    ed25519_boundary,
+    trusted::ed25519_boundary,
 };
 use vstd::prelude::*;
 

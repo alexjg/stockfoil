@@ -460,7 +460,7 @@ fn received_publication_rejects_epoch_exhaustion_without_delivering_the_item() {
                 author: author(&alice),
                 parents: vec![],
             }],
-            evidence: vec![crate::meta::Evidence {
+            evidence: vec![crate::admission::signature_rows::Evidence {
                 author: author(&alice),
                 member: 0,
                 signature: sign_commit(&alice, &hash),
@@ -498,7 +498,7 @@ fn build_fragment(
     boundary: &[CommitHash],
     members: &[TestMember],
 ) -> (Vec<u8>, Vec<CommitHash>) {
-    use crate::meta::Evidence;
+    use crate::admission::signature_rows::Evidence;
     use crate::{BundleMeta, FragmentRange, MemberShape, ParentRef};
     let mut hashes: Vec<CommitHash> = vec![];
     for m in members {
@@ -771,7 +771,7 @@ fn deep_external_parents_must_be_declared_boundaries() {
 
 #[test]
 fn signatures_must_cover_every_author() {
-    use crate::meta::Evidence;
+    use crate::admission::signature_rows::Evidence;
     use crate::{BundleMeta, FragmentRange, MemberShape, ParentRef};
     let (alice, bob) = (key(1), key(2));
     let x_payload = b"bob's".to_vec();
@@ -821,7 +821,7 @@ fn signatures_must_cover_every_author() {
 
 #[test]
 fn signatures_that_cover_nothing_are_not_kept() {
-    use crate::meta::Evidence;
+    use crate::admission::signature_rows::Evidence;
     use crate::{BundleMeta, MemberShape};
     let (alice, bob, carol) = (key(1), key(2), key(3));
     let c_payload = b"c".to_vec();

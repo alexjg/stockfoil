@@ -2,10 +2,10 @@
 //! Existing certificates are described in their original coordinates; adding
 //! newer descendants cannot change their pasts or their first threshold stops.
 use crate::{
-    certificate_recording, commit_hash::CommitHash, fragment_refinement as fragment,
-    graph, history::History, history_data::{FragmentRange, ItemId, Key}, placement_refinement as walk,
-    received_placement_refinement as placement, storage, storage_refinement::parent_set,
-    clock::NodeIdx,
+    history::certificate_recording, commit_hash::CommitHash, fragment_refinement as fragment,
+    graph, history::History, history::data::{FragmentRange, ItemId, Key}, placement_refinement as walk,
+    received_placement_refinement as placement, history::storage, storage_refinement::parent_set,
+    history::clock::NodeIdx,
 };
 use vstd::prelude::*;
 
@@ -221,7 +221,7 @@ pub(crate) proof fn preserve_received_placement(before: &History, after: &Histor
     let ext = placement::resolved(before, external);
     graph::prefix_preserves_history(before.graph_view(), after.graph_view(), limits);
     assert(placement::excluded(before, range.boundary@) == placement::excluded(after, range.boundary@));
-    let level = crate::publication::depth_value(range.head) as usize;
+    let level = crate::history::publication::depth_value(range.head) as usize;
     walk::prefix_preserves_seeded_stops(before.topology.nodes_view(), before.topology.ids_view(),
         after.topology.nodes_view(), after.topology.ids_view(), ext, level);
     assert(placement::stops(before, external, level) == placement::stops(after, external, level));
@@ -376,7 +376,7 @@ proof fn preserve_export_evidence(before: &History, after: &History)
     retained_members(before, after);
     assert forall|key: Key| #![trigger after.inventory_view().contains_key(key)] after.inventory_view().contains_key(key) implies {
         let cert = *after.inventory_view()[key];
-        crate::attestation::evidence_accepted(cert.evidence@) && crate::attestation::evidence_targets(after, cert.id, cert.evidence@)
+        crate::history::attestation::evidence_accepted(cert.evidence@) && crate::history::attestation::evidence_targets(after, cert.id, cert.evidence@)
     } by {
         before.export_evidence_at(key);
         let cert = *after.inventory_view()[key];
@@ -406,7 +406,7 @@ proof fn preserve_coverage(before: &History, after: &History)
         forall|n: int| after.certificate_member(c.id, n) ==>
             exists|i: int| 0 <= i < c.evidence.len()
                 && c.evidence[i].author == after.author_of_node(n)
-                && crate::signature_check::accepted(c.evidence[i].author, c.evidence[i].commit, c.evidence[i].signature)
+                && crate::admission::signature_check::accepted(c.evidence[i].author, c.evidence[i].commit, c.evidence[i].signature)
                 && after.known(c.evidence[i].commit)
                 && after.certificate_member(c.id, after.read_state().hashes[c.evidence[i].commit]@ as int)
                 && graph::reaches(after.graph_view(), n, after.read_state().hashes[c.evidence[i].commit]@ as int)
@@ -415,7 +415,7 @@ proof fn preserve_coverage(before: &History, after: &History)
         assert forall|n: int| after.certificate_member(c.id, n) implies
             exists|i: int| 0 <= i < c.evidence.len()
                 && c.evidence[i].author == after.author_of_node(n)
-                && crate::signature_check::accepted(c.evidence[i].author, c.evidence[i].commit, c.evidence[i].signature)
+                && crate::admission::signature_check::accepted(c.evidence[i].author, c.evidence[i].commit, c.evidence[i].signature)
                 && after.known(c.evidence[i].commit)
                 && after.certificate_member(c.id, after.read_state().hashes[c.evidence[i].commit]@ as int)
                 && graph::reaches(after.graph_view(), n, after.read_state().hashes[c.evidence[i].commit]@ as int) by {
@@ -423,7 +423,7 @@ proof fn preserve_coverage(before: &History, after: &History)
             before.entry_covered_at(key, n);
             let i = choose|i: int| 0 <= i < c.evidence.len()
                 && c.evidence[i].author == before.author_of_node(n)
-                && crate::signature_check::accepted(c.evidence[i].author, c.evidence[i].commit, c.evidence[i].signature)
+                && crate::admission::signature_check::accepted(c.evidence[i].author, c.evidence[i].commit, c.evidence[i].signature)
                 && before.known(c.evidence[i].commit)
                 && before.certificate_member(c.id, before.read_state().hashes[c.evidence[i].commit]@ as int)
                 && graph::reaches(before.graph_view(), n, before.read_state().hashes[c.evidence[i].commit]@ as int);

@@ -15,44 +15,44 @@
 //! bridging lemmas live in [`spec_refinement`](crate::spec_refinement).
 
 use crate::{
-    admission_session::Receipt,
-    admission_value::{Admission, ReceiveOptions},
-    api_error::Error,
+    admission::session::Receipt,
+    admission::{Admission, ReceiveOptions},
+    error::Error,
     author::Author,
-    bundle_meta::{BundleMeta, Limits},
-    checkpoint::{Checkpoint, Follow},
+    meta::{BundleMeta, Limits},
+    materialize::checkpoint::{Checkpoint, Follow},
     codec::{Codec, Concatenated, canonical_payloads},
-    commit_builder::CommitBuilder,
+    history::commit_builder::CommitBuilder,
     commit_hash::CommitHash,
-    document_export::{DocumentExportError, all_payloads_available, selected_payloads},
+    document::{DocumentExportError, all_payloads_available, selected_payloads},
     document_export_roundtrip::export_document_round_trip_with_codecs,
-    document_ingress::MemoryDocument,
-    document_receive::{self, MemoryDecoder, MemoryOffer},
-    draft::Draft,
+    document::Document,
+    document::receive::{self as document_receive, MemoryDecoder, MemoryOffer},
+    ledger::Draft,
     drive_error::DriveError,
-    export_cursor::ExportCursor,
-    export_item::ExportItem,
-    export_metadata::{self, Description},
-    export_plan::ExportPlan,
+    history::export_cursor::ExportCursor,
+    history::export_item::ExportItem,
+    history::export_metadata::{self, Description},
+    history::export_plan::ExportPlan,
     export_receive_roundtrip::{self, offered_by},
-    format_id::FormatId,
+    meta::FormatId,
     history::{Ancestry, History},
-    history_data::{Certificate, ItemId, PayloadId, Signature},
+    history::data::{Certificate, ItemId, PayloadId, Signature},
     ledger::Ledger,
-    ledger_admit::Received,
-    ledger_drain::{self, DrainBudget},
-    ledger_export::{PreparedExport, reconstructed_item},
-    ledger_ingress::Bind,
-    ledger_sign::{Signed, Signer},
-    ledger_staging::{StagedBind, staging_ready},
-    materialization_driver::Materialization,
-    materializer::Materializer,
-    progress::Progress,
-    publication::{Delivered, Prepared},
+    ledger::admit::Received,
+    ledger::drain::{self as ledger_drain, DrainBudget},
+    ledger::{PreparedExport, reconstructed_item},
+    ledger::Bind,
+    ledger::sign::{Signed, Signer},
+    ledger::staging::{StagedBind, staging_ready},
+    materialize::Materialization,
+    materialize::materializer::Materializer,
+    materialize::progress::Progress,
+    history::publication::{Delivered, Prepared},
     queue::Queue,
-    received_dependencies::{dependency_set, external_refs},
-    received_publish::same_item,
-    received_readiness::{self, Readiness},
+    history::received_dependencies::{dependency_set, external_refs},
+    history::received_publish::same_item,
+    history::received_readiness::{self, Readiness},
     replay_delta_refinement,
     roundtrip_export::attested_plan,
     roundtrip_file::{self, WireItem},
@@ -68,9 +68,9 @@ use crate::{
         retained_certificates_replayable, v1_commit_hash,
     },
     spec_refinement, sync_delivery, sync_snapshot,
-    verifier_evidence::Verified,
-    view::ViewPoint,
-    wire_header, wire_header_encode,
+    admission::verifier_evidence::Verified,
+    materialize::view::ViewPoint,
+    wire::header as wire_header, wire::header_encode as wire_header_encode,
     write_permissions::WritePermissions,
 };
 use std::sync::Arc;
@@ -143,8 +143,8 @@ pub(crate) proof fn draft_signing_ready_implies_valid(history: &History)
 
 /// `History::is_admitted`, `Ledger::author_of`, and `Ledger::parents` read
 /// directly from `history_model` (zero preconditions).
-pub(crate) fn observe_commit<O, Q>(
-    ledger: &Ledger<O, Q>,
+pub(crate) fn observe_commit(
+    ledger: &Ledger,
     hash: &CommitHash,
 ) -> (out: (bool, Option<Author>, Option<Vec<CommitHash>>))
     ensures ({
@@ -201,7 +201,7 @@ pub(crate) fn empty_history() -> (history: History)
 pub(crate) fn new_ledger(
     format: FormatId,
     author: Author,
-) -> (ledger: Ledger<ReceiveOptions, Queue<ItemId>>)
+) -> (ledger: Ledger)
     ensures
         history_model(&ledger.history_view()) == empty_abstract_history(),
         valid_history(&ledger.history_view()),
@@ -303,7 +303,7 @@ pub(crate) fn publish_local_commit(
 /// `Document::commit` refines `spec::v1_commit_hash` + `spec::draft_record_inserted`.
 #[verifier::spinoff_prover]
 pub(crate) fn commit_in_document<C>(
-    document: &mut MemoryDocument<C>,
+    document: &mut Document<C>,
     canonical: Arc<[u8]>,
     parents: Option<Vec<CommitHash>>,
 ) -> (out: Result<Draft, Error>)
@@ -346,7 +346,7 @@ pub(crate) fn check_commit_signature(
 ) -> (out: Result<(), Error>)
     ensures (out is Ok) == ed25519_signature_accepted(*author, *hash, signature.0),
 {
-    crate::signature_check::verify_signature(author, hash, signature)
+    crate::admission::signature_check::verify_signature(author, hash, signature)
 }
 
 /// `History::sign` refines `spec::local_sign_step` and drains certifiable
@@ -379,7 +379,7 @@ pub(crate) fn sign_local(
 
 /// `Ledger::begin_receive_with` enforces authoritative `FormatId` matching.
 pub(crate) fn start_receive(
-    ledger: &Ledger<ReceiveOptions, Queue<ItemId>>,
+    ledger: &Ledger,
     options: ReceiveOptions,
 ) -> (out: Result<Admission, Error>)
     ensures match out {
@@ -456,7 +456,7 @@ pub(crate) open spec fn receive_outcome_model(
 /// `spec::ledger_receive_step`.
 #[verifier::spinoff_prover]
 pub(crate) fn offer_to_ledger(
-    ledger: &mut Ledger<ReceiveOptions, Queue<ItemId>>,
+    ledger: &mut Ledger,
     op: Admission,
     bind: &mut dyn Bind,
     Ghost(budget): Ghost<DrainBudget>,
@@ -490,7 +490,7 @@ pub(crate) fn new_document<C>(
     codec: C,
     format: FormatId,
     author: Author,
-) -> (doc: MemoryDocument<C>)
+) -> (doc: Document<C>)
     ensures
         history_model(&doc.ledger_view().history_view()) == empty_abstract_history(),
         valid_history(&doc.ledger_view().history_view()),
@@ -501,7 +501,7 @@ pub(crate) fn new_document<C>(
         doc.stages_ready(),
         doc.payloads_view().len() == 0,
 {
-    let doc = MemoryDocument::empty_with_format(codec, format, author);
+    let doc = Document::empty_with_format(codec, format, author);
     proof { spec_refinement::new_document_model(&doc, format, author); }
     doc
 }
@@ -510,7 +510,7 @@ pub(crate) fn new_document<C>(
 /// `valid_history`, `parent_closed`, `history_extends`, and payload staging.
 #[verifier::spinoff_prover]
 pub(crate) fn receive_into_document<C: MemoryDecoder>(
-    document: &mut MemoryDocument<C>,
+    document: &mut Document<C>,
     wire: &[u8],
     Ghost(budget): Ghost<DrainBudget>,
 ) -> (out: Result<Received, Error>)
@@ -535,7 +535,7 @@ pub(crate) fn receive_into_document<C: MemoryDecoder>(
 /// preserves `valid_history`, `parent_closed`, `history_extends`, and staging.
 #[verifier::spinoff_prover]
 pub(crate) fn sign_document_drafts<C>(
-    document: &mut MemoryDocument<C>,
+    document: &mut Document<C>,
     signer: &impl Signer,
     Ghost(budget): Ghost<DrainBudget>,
 ) -> (out: Result<Signed, Error>)
@@ -693,7 +693,7 @@ pub(crate) fn persist_and_restore_cursor(cursor: &ExportCursor) -> (restored: Ex
 /// `Document::export_item_checked` encodes the wire v1 header + codec body.
 #[verifier::spinoff_prover]
 pub(crate) fn assemble_document_export<C: Codec>(
-    source: &MemoryDocument<C>,
+    source: &Document<C>,
     plan: &ExportPlan,
     i: usize,
 ) -> (out: Result<(PreparedExport, Vec<u8>), DocumentExportError<C::Error>>)
@@ -813,7 +813,7 @@ pub(crate) fn receive_complete_export<R: Codec>(
 /// compatible `codec_pair`.
 #[verifier::spinoff_prover]
 pub(crate) fn export_then_receive<S: Codec, R: Codec>(
-    source: &MemoryDocument<S>,
+    source: &Document<S>,
     receiver: &mut History,
     plan: &ExportPlan,
     cursor: &ExportCursor,
@@ -934,7 +934,7 @@ pub(crate) proof fn installed_delta_covers_snapshot(
 // ============================================================================
 
 /// `Ledger::view(&Follow::Signed)` selects *exactly* `history_model.admitted`.
-pub(crate) fn signed_view<O, Q>(ledger: &Ledger<O, Q>) -> (view: ViewPoint)
+pub(crate) fn signed_view(ledger: &Ledger) -> (view: ViewPoint)
     requires valid_history(&ledger.history_view()),
     ensures
         causal_past_of(history_model(&ledger.history_view()), view.heads_view())
@@ -951,8 +951,8 @@ pub(crate) fn signed_view<O, Q>(ledger: &Ledger<O, Q>) -> (view: ViewPoint)
 /// `Ledger::ancestry`, `Ancestry::contains`, and `Ancestry::participates`
 /// refine `spec::causal_past_of` and `spec::authorized_past_of`.
 #[verifier::spinoff_prover]
-pub(crate) fn query_ancestry<O, Q>(
-    ledger: &Ledger<O, Q>,
+pub(crate) fn query_ancestry(
+    ledger: &Ledger,
     heads: &[CommitHash],
     query: &CommitHash,
 ) -> (out: Result<(Ancestry, bool, bool), Error>)
@@ -1006,7 +1006,7 @@ pub(crate) fn persist_and_restore_checkpoint(checkpoint: &Checkpoint) -> (restor
 /// `Materialization::update` advances `state` until `is_current` holds.
 pub(crate) fn update_materialization<C, M: Materializer>(
     working: &mut Materialization,
-    document: &MemoryDocument<C>,
+    document: &Document<C>,
     state: &mut M,
 ) -> (out: Result<Progress, DriveError<M::Error>>)
     ensures

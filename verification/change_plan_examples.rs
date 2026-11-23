@@ -1,7 +1,7 @@
 //! Consumers of the actual planning entry point, without validity premises.
 use vstd::prelude::*;
-use crate::{api_error::Error, change_plan::{self, Changes}, commit_hash::CommitHash,
-    history::History, view::{ViewPoint, MaterializationCursor}, write_permissions::WritePermissions,
+use crate::{error::Error, history::change_plan::{self, Changes}, commit_hash::CommitHash,
+    history::History, materialize::view::{ViewPoint, MaterializationCursor}, write_permissions::WritePermissions,
     write_permission::WritePermission};
 
 verus! {
@@ -41,7 +41,7 @@ pub fn public_view_and_cursor_copy(view: &ViewPoint, cursor: &MaterializationCur
 pub fn nonempty_delivery_and_permission_retraction() {
     let hash = CommitHash([7; 32]);
     let mut history = History::new();
-    let mut topology = crate::topology::Topology::new();
+    let mut topology = crate::history::topology::Topology::new();
     let root = crate::topology_examples::add(&mut topology, hash, crate::author::Author([1; 32]), &vec![]);
     history.topology = topology;
     let heads = vec![hash];

@@ -2,11 +2,11 @@
 //! C3 theorem. The two codec values need not be the same instance; here the
 //! actual framing tag, not just the FormatId, determines compatibility.
 use crate::{
-    admission_session::Receipt, bundle_meta::{BundleMeta,Limits},
-    codec::{Codec,Concatenated}, document_ingress::MemoryDocument,
+    admission::session::Receipt, meta::{BundleMeta,Limits},
+    codec::{Codec,Concatenated}, document::Document,
     document_export_roundtrip::{document_round_trip_ready,document_round_trip_result,export_document_round_trip_with_codecs},
-    export_cursor::ExportCursor, export_plan::ExportPlan, format_id::FormatId, history::History,
-    roundtrip_file::codec_pair, wire_header::metadata_agrees,
+    history::export_cursor::ExportCursor, history::export_plan::ExportPlan, meta::FormatId, history::History,
+    roundtrip_file::codec_pair, wire::header::metadata_agrees,
 };
 use std::sync::Arc;
 use vstd::prelude::*;
@@ -87,7 +87,7 @@ pub(crate) proof fn different_tags_are_incompatible(sender: &Tagged, receiver: &
 /// The full document proof instantiates on this codec, not just the
 /// direct same-instance encode/decode theorem.
 #[verifier::spinoff_prover]
-pub(crate) fn tagged_document_round_trip(source: &MemoryDocument<Tagged>, receiver: &mut History,
+pub(crate) fn tagged_document_round_trip(source: &Document<Tagged>, receiver: &mut History,
     plan: &ExportPlan, cursor: &ExportCursor, i: usize, expected: &FormatId, codec: &Tagged, limits: &Limits, handles: &[u64])
     -> (out: Option<Receipt>)
     requires document_round_trip_ready(source,old(receiver),plan,cursor,i,expected,*limits,handles@),

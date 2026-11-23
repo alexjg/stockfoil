@@ -1,8 +1,8 @@
 //! Actual sealed-hash/binding/data-publication consumers. No signature gate assumed.
 use vstd::prelude::*;
-use crate::{author::Author, commit_hash::CommitHash, history::History, history_data::ItemId,
-    member_hashes::{MemberHashes,DistinctHashes}, member_shape::{MemberShape,ParentRef},
-    received_handoff::bind_payloads, received_dependencies};
+use crate::{author::Author, commit_hash::CommitHash, history::History, history::data::ItemId,
+    admission::member_hashes::{MemberHashes,DistinctHashes}, meta::{MemberShape,ParentRef},
+    history::received_handoff::bind_payloads, history::received_dependencies};
 
 verus! {
 pub(crate) fn total_data_entry(history: &mut History, hashes: &DistinctHashes, shapes: &[MemberShape], ids: &[u64])

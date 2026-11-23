@@ -1,9 +1,9 @@
 //! Relational consumers of the actual public resume and planning APIs.
 use vstd::prelude::*;
-use crate::{author::Author, batch_protocol::{Batch,EventView}, change_plan::{self,Change},
-    checkpoint::Checkpoint, commit_hash::CommitHash, history::History, history_equivalence as eq,
-    ledger::Ledger, materialization_driver::{self,Materialization}, materialization_events as events,
-    materialization_source::{self,Source}, materialization_start::Inputs,
+use crate::{author::Author, materialize::batch::{Batch,EventView}, history::change_plan::{self,Change},
+    materialize::checkpoint::Checkpoint, commit_hash::CommitHash, history::History, history_equivalence as eq,
+    ledger::Ledger, materialize::{self as materialization_driver,Materialization}, materialize::events as events,
+    materialize::source::{self as materialization_source,Source}, materialize::start::Inputs,
     write_permissions::WritePermissions};
 
 verus! {
@@ -50,7 +50,7 @@ proof fn parent_slot_is_edge(history: &History, hash: CommitHash, i: int)
     let nodes = history.topology.nodes_view(); let ids = history.topology.ids_view();
     let child = eq::index(history,hash);
     let node = nodes[child];
-    let parents = crate::storage::parents(node,ids);
+    let parents = crate::history::storage::parents(node,ids);
     let n = parents[i]@ as int;
     let p = history.event_parents(hash)[i];
     assert(0 <= child < nodes.len());
@@ -69,7 +69,7 @@ proof fn edge_is_parent_hash(history: &History, hash: CommitHash, p: CommitHash)
     history.representation(); history.topology.parent_graph_facts(); history.topology.hash_facts();
     let nodes = history.topology.nodes_view(); let ids = history.topology.ids_view();
     let node = nodes[eq::index(history,hash)];
-    let parents = crate::storage::parents(node,ids);
+    let parents = crate::history::storage::parents(node,ids);
     let hashes = history.event_parents(hash);
     crate::storage_refinement::stored_parent_set(nodes,ids,eq::index(history,hash));
     let n = eq::index(history,p);
@@ -202,7 +202,7 @@ pub(crate) proof fn resumable_same(a: &History,b: &History,x: &Checkpoint,y: &Ch
 }
 
 /// Actual public calls: validity is about saved heads/count, never assumed success.
-pub(crate) fn resumed_plan<O,Q>(ledger: &Ledger<O,Q>,checkpoint: Checkpoint,supports: bool,budget: usize)
+pub(crate) fn resumed_plan(ledger: &Ledger,checkpoint: Checkpoint,supports: bool,budget: usize)
     -> (out: (Materialization,Batch))
     requires resumable(&ledger.history_view(),&checkpoint),budget > 0,
     ensures out.0.checkpoint_view() == checkpoint,
@@ -219,7 +219,7 @@ pub(crate) fn resumed_plan<O,Q>(ledger: &Ledger<O,Q>,checkpoint: Checkpoint,supp
         driver.plan_facts(&before,ledger,budget,result); driver.representation(); driver.current_facts(ledger);
         if result is Err {
             let e = result->Err_0;
-            assert(!crate::materialization_start::input_error(&ledger.history_view(),&checkpoint,supports,e));
+            assert(!crate::materialize::start::input_error(&ledger.history_view(),&checkpoint,supports,e));
             let input = choose|input: Inputs| input.matches(&ledger.history_view(),&checkpoint,&ledger.permissions_view(),supports)
                 && input.construction_error(&ledger.history_view(),e);
             copied_request(&ledger.history_view(),&checkpoint,&input,&ledger.permissions_view(),supports);
@@ -303,8 +303,8 @@ pub(crate) open spec fn matching_origins(a: &Materialization,b: &Materialization
 
 #[verifier::spinoff_prover]
 #[verifier::rlimit(20)]
-pub(crate) proof fn plans_same<OA,QA,OB,QB>(left: &Materialization,right: &Materialization,before_a: &Materialization,before_b: &Materialization,
-    a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,x: &Batch,y: &Batch,budget: usize)
+pub(crate) proof fn plans_same(left: &Materialization,right: &Materialization,before_a: &Materialization,before_b: &Materialization,
+    a: &Ledger,b: &Ledger,x: &Batch,y: &Batch,budget: usize)
     requires eq::compatible(&a.history_view(),&b.history_view()),matching_origins(before_a,before_b),
         before_a.checkpoint_view().same(&before_b.checkpoint_view()),
         before_a.checkpoint_view().progress_view() is Some || crate::replay_fresh::matching_data(before_a,before_b,a,b),
@@ -365,7 +365,7 @@ pub(crate) proof fn plans_same<OA,QA,OB,QB>(left: &Materialization,right: &Mater
 
 /// Public serialized checkpoint -> resume -> plan -> complete against independent Ledgers.
 /// Current ledger policy and visibility-change support may differ: partial replay retains its capture.
-pub(crate) fn public_partial_replay<OA,QA,OB,QB>(a: &Ledger<OA,QA>,b: &Ledger<OB,QB>,checkpoint: &Checkpoint,
+pub(crate) fn public_partial_replay(a: &Ledger,b: &Ledger,checkpoint: &Checkpoint,
     supports_a: bool,supports_b: bool,budget: usize)
     requires eq::equivalent(&a.history_view(),&b.history_view()),resumable(&a.history_view(),checkpoint),budget > 0,
 {

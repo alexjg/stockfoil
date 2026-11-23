@@ -2,8 +2,8 @@
 //! Sedimentree adapter. This stops at the native constructor inputs; it does
 //! not assume an upstream constructor or require access to the blob bytes.
 use crate::{
-    export_cursor::ExportCursor, export_item::ExportItem, export_metadata::{self, Description},
-    export_plan::ExportPlan, history::History, history_data::ItemId, member_shape::ParentRef,
+    history::export_cursor::ExportCursor, history::export_item::ExportItem, history::export_metadata::{self, Description},
+    history::export_plan::ExportPlan, history::History, history::data::ItemId, meta::ParentRef,
     roundtrip_export::{self, hashes}, verifier_structure_refinement as structure,
 };
 use vstd::prelude::*;
@@ -33,7 +33,7 @@ proof fn reconstructed_export_has_valid_shape(source: &History, item: &ExportIte
     } else {
         assert(export_metadata::contains_member(item.members@,structure::head(meta.id)));
     }
-    assert(crate::received_publish::same_item(meta.id,meta.id));
+    assert(crate::history::received_publish::same_item(meta.id,meta.id));
 }
 
 /// The checked projector can be invoked on ordinary replay exports,

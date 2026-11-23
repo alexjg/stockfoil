@@ -2,9 +2,9 @@
 //! The caller supplies arbitrary reports, tokens, checkpoints and documents.
 use vstd::prelude::*;
 use crate::{
-    api_error::Error, batch_protocol::Batch, checkpoint::{Checkpoint, Follow},
-    document::Document, draft::Draft, materialization_driver::Materialization,
-    materialization_feedback::Applied, step_examples::Recording,
+    error::Error, materialize::batch::Batch, materialize::checkpoint::{Checkpoint, Follow},
+    document::Document, ledger::Draft, materialize::Materialization,
+    materialize::feedback::Applied, step_examples::Recording,
 };
 verus! {
 
@@ -27,7 +27,7 @@ fn edit_bytes(_: &mut Recording) -> (out:Result<Option<Vec<u8>>,u8>)
 
 /// Constructor establishment plus induction over arbitrary public mutations.
 /// Errors are retained in the trace; the next action may retry or resume.
-pub(crate) fn arbitrary_interleavings<C,O,Q>(document:&mut Document<C,O,Q>,state:&mut Recording,
+pub(crate) fn arbitrary_interleavings<C>(document:&mut Document<C>,state:&mut Recording,
     actions:Vec<Action>,supports:bool) -> (driver:Materialization)
     ensures driver.source_consistent(), driver.checkpoint_consistent(), driver.counters_consistent(),
 {
@@ -74,7 +74,7 @@ pub(crate) fn arbitrary_interleavings<C,O,Q>(document:&mut Document<C,O,Q>,state
 
 /// A token emitted by plan carries a ready source through any accepted follow-ups.
 /// No bound on callbacks or counters is assumed; exhaustion remains an error.
-pub(crate) fn completion_chain<O,Q>(driver:&mut Materialization,ledger:&crate::ledger::Ledger<O,Q>,
+pub(crate) fn completion_chain(driver:&mut Materialization,ledger:&crate::ledger::Ledger,
     batch:Batch,reports:Vec<Applied>)
     requires old(driver).source_consistent(), old(driver).checkpoint_consistent(), old(driver).counters_consistent(),
     ensures final(driver).source_consistent(), final(driver).checkpoint_consistent(), final(driver).counters_consistent(),

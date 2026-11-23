@@ -3,8 +3,8 @@
 use vstd::prelude::*;
 use crate::{author::Author, commit_hash::CommitHash, history::History, graph,
     storage_refinement::parent_set, write_permission::WritePermission,
-    write_permissions::WritePermissions, change_plan, materialization_source,
-    view::{MaterializationCursor, ViewPoint}};
+    write_permissions::WritePermissions, history::change_plan, materialize::source as materialization_source,
+    materialize::view::{MaterializationCursor, ViewPoint}};
 
 verus! {
 
@@ -190,7 +190,7 @@ pub(crate) proof fn schedule(a: &History,b: &History,initial: Set<CommitHash>,pr
     } by {};
 }
 
-pub(crate) open spec fn logical(records: Seq<change_plan::Change>) -> Seq<(CommitHash,bool,crate::events::Vis)> {
+pub(crate) open spec fn logical(records: Seq<change_plan::Change>) -> Seq<(CommitHash,bool,crate::history::events::Vis)> {
     records.map(|i: int,c: change_plan::Change| (c.hash,c.newly_delivered,c.visibility))
 }
 
@@ -366,14 +366,14 @@ pub(crate) proof fn compatible_prefix(a: &History,b: &History,initial: Set<Commi
         assert(change_plan::eligible(a,remaining,left[i])); assert(change_plan::eligible(b,remaining,right[i]));
         ready_transfer(a,b,remaining,right[i]); ready_transfer(b,a,remaining,left[i]);
         assert(change_plan::hash_le(left[i],right[i]) && change_plan::hash_le(right[i],left[i]));
-        if left[i] != right[i] { crate::canonical_order::hash_asymmetric(left[i],right[i]); }
+        if left[i] != right[i] { crate::history::canonical_order::hash_asymmetric(left[i],right[i]); }
         assert(left.take(n as int) =~= left.take(i).push(left[i])); assert(right.take(n as int) =~= right.take(i).push(right[i]));
     }
 }
 
 /// A real topology append keeps every shared record's incoming edges and author.
 /// A private new hash need not have any corresponding record in the peer.
-proof fn private_insert(before: &History,after: &History,b: &History,idx: crate::clock::NodeIdx,
+proof fn private_insert(before: &History,after: &History,b: &History,idx: crate::history::clock::NodeIdx,
     hash: CommitHash,author_value: Author,parents: Seq<CommitHash>,payload_value: u64,depth: u8)
     requires compatible(before,b),!b.known(hash),after.topology.inserted(before.topology,idx,hash,author_value,parents,payload_value,depth),
     ensures compatible(after,b),
@@ -402,8 +402,8 @@ proof fn private_insert(before: &History,after: &History,b: &History,idx: crate:
 /// Actual public publication preserves compatibility for private additions.
 /// Missing-parent/capacity errors and duplicates are covered without assuming
 /// successful publication, freshness of a digest, or cryptographic injectivity.
-pub(crate) fn publish_private(a: &mut History,b: &History,prepared: crate::publication::Prepared,payload_value: u64)
-    -> (out: Result<crate::publication::Delivered,crate::api_error::Error>)
+pub(crate) fn publish_private(a: &mut History,b: &History,prepared: crate::history::publication::Prepared,payload_value: u64)
+    -> (out: Result<crate::history::publication::Delivered,crate::error::Error>)
     requires compatible(old(a),b),!b.known(prepared.hash),
     ensures compatible(final(a),b),final(a).publish_outcome(old(a),&prepared,payload_value,out),
 {
@@ -412,9 +412,9 @@ pub(crate) fn publish_private(a: &mut History,b: &History,prepared: crate::publi
     proof {
         a.publish_facts(&before,&prepared,payload_value,result);
         if result is Ok && !before.known(prepared.hash) {
-            let idx = choose|idx: crate::clock::NodeIdx| a.topology.inserted(before.topology,idx,prepared.hash,prepared.author,prepared.parents@,payload_value,crate::publication::depth_value(prepared.hash) as u8)
+            let idx = choose|idx: crate::history::clock::NodeIdx| a.topology.inserted(before.topology,idx,prepared.hash,prepared.author,prepared.parents@,payload_value,crate::history::publication::depth_value(prepared.hash) as u8)
                 && a.drafts@ == before.drafts@.insert(idx);
-            private_insert(&before,a,b,idx,prepared.hash,prepared.author,prepared.parents@,payload_value,crate::publication::depth_value(prepared.hash) as u8);
+            private_insert(&before,a,b,idx,prepared.hash,prepared.author,prepared.parents@,payload_value,crate::history::publication::depth_value(prepared.hash) as u8);
         }
     }
     result
@@ -430,14 +430,14 @@ pub(crate) fn private_publication_witness() {
         assert(equivalent(&a,&b));
     }
     let ghost before_a = a;
-    let first = crate::publication::Prepared {hash:x,author:author_value,parents:Vec::new()};
+    let first = crate::history::publication::Prepared {hash:x,author:author_value,parents:Vec::new()};
     let result = publish_private(&mut a,&b,first,10);
     proof { a.publish_facts(&before_a,&first,10,result); }
     assert(result is Ok && result->Ok_0.newly_delivered);
     proof { a.published_metadata(&before_a,&first,10,result->Ok_0); a.representation(); compatible_symmetric(&a,&b); }
     assert(!a.known(y));
     let ghost before_b = b;
-    let second = crate::publication::Prepared {hash:y,author:author_value,parents:Vec::new()};
+    let second = crate::history::publication::Prepared {hash:y,author:author_value,parents:Vec::new()};
     let result = publish_private(&mut b,&a,second,200);
     proof { b.publish_facts(&before_b,&second,200,result); }
     assert(result is Ok && result->Ok_0.newly_delivered);

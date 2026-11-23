@@ -1,7 +1,7 @@
 //! Owned consumers use the maintained invariant, including after real appends.
 use vstd::prelude::*;
-use crate::{api_error::Error, author::Author, clock::NodeIdx, commit_hash::CommitHash,
-    history::History, owned_traversal::OwnedTraversal, tree::Clock, traversal_init as init};
+use crate::{error::Error, author::Author, history::clock::NodeIdx, commit_hash::CommitHash,
+    history::History, history::owned_traversal::OwnedTraversal, history::tree::Clock, history::traversal_init as init};
 
 verus! {
 
@@ -50,7 +50,7 @@ pub fn captured_root_survives_multiple_appends() {
     let alice = Author([1; 32]);
     let bob = Author([2; 32]);
     let mut history = History::new();
-    let mut topology = crate::topology::Topology::new();
+    let mut topology = crate::history::topology::Topology::new();
     let root = crate::topology_examples::add(&mut topology, root_hash, alice, &vec![]);
     history.topology = topology;
     let chain = history.topology.nodes()[root.index()].chain;

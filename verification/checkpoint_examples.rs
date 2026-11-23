@@ -1,8 +1,8 @@
 //! Actual checkpoint transitions composed with planning, emission and batch tokens.
 use vstd::prelude::*;
-use crate::{api_error::Error, batch_protocol::{Event, Protocol}, checkpoint::{Checkpoint, Follow},
-    change_plan::{self, Batch as ChangeBatch}, commit_hash::CommitHash, history::History,
-    history_data::PayloadId, view::{MaterializationCursor, ViewPoint}};
+use crate::{error::Error, materialize::batch::{Event, Protocol}, materialize::checkpoint::{Checkpoint, Follow},
+    history::change_plan::{self, Batch as ChangeBatch}, commit_hash::CommitHash, history::History,
+    history::data::PayloadId, materialize::view::{MaterializationCursor, ViewPoint}};
 
 verus! {
 

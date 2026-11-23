@@ -2,16 +2,16 @@
 //! supply the source's canonical payload bytes, but not an assumed verifier
 //! verdict. Certificate geometry and projected evidence establish validity.
 use crate::{
-    assembly, bundle_meta::{BundleMeta,Limits}, certificate_recording::certificate_known,
-    clock::NodeIdx, commit_hash::CommitHash, coverage_refinement as reach, coverage_semantics,
-    export_cursor::ExportCursor, export_item::{self,ExportItem}, export_members, export_plan::ExportPlan,
+    history::assembly, meta::{BundleMeta,Limits}, history::certificate_recording::certificate_known,
+    history::clock::NodeIdx, commit_hash::CommitHash, coverage_refinement as reach, coverage_semantics,
+    history::export_cursor::ExportCursor, history::export_item::{self,ExportItem}, history::export_members, history::export_plan::ExportPlan,
     fragment_equivalence as cutmodel, fragment_refinement as fragment, graph, history::History,
-    history_data::{Certificate,FragmentRange,ItemId}, history_equivalence as eq,
-    member_hashes::MemberHashes, member_shape::{self,ParentRef,resolved_parents}, placement_refinement as walk,
-    received_certificate as rc, received_dependencies, received_placement_refinement as placement,
-    received_publish::same_item, replay_invariant::{self,retained_geometry,retained_valid},
+    history::data::{Certificate,FragmentRange,ItemId}, history_equivalence as eq,
+    admission::member_hashes::MemberHashes, meta::{self as member_shape,ParentRef,resolved_parents}, placement_refinement as walk,
+    received_certificate as rc, history::received_dependencies, received_placement_refinement as placement,
+    history::received_publish::same_item, replay_invariant::{self,retained_geometry,retained_valid},
     roundtrip_file::placement_for, roundtrip_verify::{self,body_valid},
-    signature_rows, storage_refinement::{parent_set,stored_parent_set}, verifier_stream::Verifier,
+    admission::signature_rows, storage_refinement::{parent_set,stored_parent_set}, admission::verifier_stream::Verifier,
     verifier_stream_refinement as stream, verifier_structure_refinement as structure,
 };
 
@@ -29,7 +29,7 @@ pub(crate) open spec fn source_payloads(source: &History, members: Seq<CommitHas
     &&& members.len() == body.len()
     &&& forall|i:int| #![trigger members[i]] 0 <= i < members.len() ==> {
         let h = members[i];
-        crate::commit_builder::identity(source.event_author(h),source.event_parents(h),body[i]) == h
+        crate::history::commit_builder::identity(source.event_author(h),source.event_parents(h),body[i]) == h
     }
 }
 
@@ -195,7 +195,7 @@ proof fn evidence_of_export(source: &History, cert: &Certificate, item: &ExportI
         assembly::internal_parent_slots(source,members,item.meta.members@), member_shape::links_valid(item.meta.members@),
         forall|i:int| #![trigger item.meta.members[i]] 0 <= i < members.len() ==>
             item.meta.members[i].parents.len() == export_item::parent_slots(source,members[i]).len(),
-    ensures roundtrip_verify::evidence_accepts(crate::verifier_evidence::meta_value(&item.meta),hashes(item)),
+    ensures roundtrip_verify::evidence_accepts(crate::admission::verifier_evidence::meta_value(&item.meta),hashes(item)),
 {
     source.representation(); source.topology.hash_facts(); source.topology.permission_facts();
     let hs = hashes(item);
@@ -214,7 +214,7 @@ proof fn evidence_of_export(source: &History, cert: &Certificate, item: &ExportI
         let n = members[i]@ as int;
         assert(source.certificate_member(cert.id,n));
         let row = choose|j:int| 0 <= j < cert.evidence.len() && cert.evidence[j].author == source.author_of_node(n)
-            && crate::signature_check::accepted(cert.evidence[j].author,cert.evidence[j].commit,cert.evidence[j].signature)
+            && crate::admission::signature_check::accepted(cert.evidence[j].author,cert.evidence[j].commit,cert.evidence[j].signature)
             && source.known(cert.evidence[j].commit)
             && source.certificate_member(cert.id,source.read_state().hashes[cert.evidence[j].commit]@ as int)
             && graph::reaches(source.graph_view(),n,source.read_state().hashes[cert.evidence[j].commit]@ as int);
@@ -264,19 +264,19 @@ proof fn deep_external_is_boundary(source: &History, range: FragmentRange, membe
 proof fn fragment_export_depths(source: &History, range: FragmentRange, item: &ExportItem, selected: Seq<NodeIdx>)
     requires source.topology.valid(), source.stored_depths_valid(), source.known(range.head),
         item.meta.id == ItemId::Fragment(range), export_members::canonical_members(source,ItemId::Fragment(range),selected),
-        range.boundary@ == fragment::boundary_hashes(source,source.read_state().hashes[range.head],crate::publication::depth_value(range.head) as usize),
+        range.boundary@ == fragment::boundary_hashes(source,source.read_state().hashes[range.head],crate::history::publication::depth_value(range.head) as usize),
         rc::delivered_coordinates(source,hashes(item),selected), hashes(item).no_duplicates(),
         source.received_matches(hashes(item),item.meta.members@),
         forall|i:int| #![trigger item.meta.members[i]] 0 <= i < selected.len() ==>
             export_item::shape_at(source,selected,i,item.meta.members[i]),
     ensures stream::allowed_hashes(*item.meta,hashes(item)),
-        forall|h:CommitHash| range.boundary@.contains(h) ==> source.known(h) && crate::publication::depth_value(h) >= crate::publication::depth_value(range.head),
+        forall|h:CommitHash| range.boundary@.contains(h) ==> source.known(h) && crate::history::publication::depth_value(h) >= crate::history::publication::depth_value(range.head),
         forall|n:int| parent_set(selected).contains(n) && n != eq::index(source,range.head) ==> n < source.topology.nodes_view().len()
-            && source.topology.nodes_view()[n].depth < crate::publication::depth_value(range.head),
+            && source.topology.nodes_view()[n].depth < crate::history::publication::depth_value(range.head),
 {
     eq::layout(source); source.representation(); source.topology.parent_graph_facts(); source.topology.permission_facts();
     source.topology.hash_facts(); source.stored_depth_facts();
-    let level = crate::publication::depth_value(range.head) as usize;
+    let level = crate::history::publication::depth_value(range.head) as usize;
     let hs = hashes(item);
     let meta = &*item.meta;
     let ext = received_dependencies::external_refs(meta.members@);
@@ -302,7 +302,7 @@ proof fn fragment_export_depths(source: &History, range: FragmentRange, item: &E
             assert(source.topology.nodes_view()[n].depth < level);
         }
     }
-    assert forall|h:CommitHash| range.boundary@.contains(h) implies source.known(h) && crate::publication::depth_value(h) >= level by {
+    assert forall|h:CommitHash| range.boundary@.contains(h) implies source.known(h) && crate::history::publication::depth_value(h) >= level by {
         let roots = cutmodel::roots(source,range.head);
         let nodes = source.topology.nodes_view();
         walk::stop_membership(nodes,source.topology.ids_view(),level,roots,h);
@@ -316,17 +316,17 @@ proof fn fragment_export_depths(source: &History, range: FragmentRange, item: &E
 proof fn external_slot_geometry(source: &History, range: FragmentRange, item: &ExportItem, selected: Seq<NodeIdx>, i: int, j: int, h: CommitHash)
     requires source.topology.valid(), source.stored_depths_valid(), source.known(range.head),
         export_members::canonical_members(source,ItemId::Fragment(range),selected),
-        range.boundary@ == fragment::boundary_hashes(source,source.read_state().hashes[range.head],crate::publication::depth_value(range.head) as usize),
+        range.boundary@ == fragment::boundary_hashes(source,source.read_state().hashes[range.head],crate::history::publication::depth_value(range.head) as usize),
         rc::delivered_coordinates(source,hashes(item),selected),
         0 <= i < selected.len(), i < item.meta.members.len(), 0 <= j < item.meta.members[i].parents.len(),
         item.meta.members[i].parents[j] == ParentRef::External(h),
         export_item::shape_at(source,selected,i,item.meta.members[i]),
     ensures !hashes(item).contains(h), placement::below(source,range.boundary@,h),
-        range.boundary@.contains(h) || crate::publication::depth_value(h) < crate::publication::depth_value(range.head),
+        range.boundary@.contains(h) || crate::history::publication::depth_value(h) < crate::history::publication::depth_value(range.head),
 {
     eq::layout(source); source.representation(); source.topology.parent_graph_facts(); source.topology.permission_facts();
     source.topology.hash_facts(); source.stored_depth_facts();
-    let level = crate::publication::depth_value(range.head) as usize;
+    let level = crate::history::publication::depth_value(range.head) as usize;
     let hs = hashes(item);
     let meta = &*item.meta;
     let node = selected[i];
@@ -344,7 +344,7 @@ proof fn external_slot_geometry(source: &History, range: FragmentRange, item: &E
     selected.lemma_index_contains(i);
     external_below_boundary(source,range,selected,node,parent);
     assert(eq::index(source,h) == parent@);
-    if crate::publication::depth_value(h) >= level {
+    if crate::history::publication::depth_value(h) >= level {
         stored_parent_set(source.topology.nodes_view(),source.topology.ids_view(),node@ as int);
         assert(source.graph_view()[node@ as int].contains(parent@ as int));
         deep_external_is_boundary(source,range,node@ as int,parent@ as int,level);
@@ -355,7 +355,7 @@ proof fn external_slot_geometry(source: &History, range: FragmentRange, item: &E
 proof fn fragment_external_geometry(source: &History, range: FragmentRange, item: &ExportItem, selected: Seq<NodeIdx>)
     requires source.topology.valid(), source.stored_depths_valid(), source.known(range.head),
         item.meta.id == ItemId::Fragment(range), export_members::canonical_members(source,ItemId::Fragment(range),selected),
-        range.boundary@ == fragment::boundary_hashes(source,source.read_state().hashes[range.head],crate::publication::depth_value(range.head) as usize),
+        range.boundary@ == fragment::boundary_hashes(source,source.read_state().hashes[range.head],crate::history::publication::depth_value(range.head) as usize),
         rc::delivered_coordinates(source,hashes(item),selected), hashes(item).no_duplicates(),
         source.received_matches(hashes(item),item.meta.members@),
         forall|i:int| #![trigger item.meta.members[i]] 0 <= i < selected.len() ==>
@@ -365,12 +365,12 @@ proof fn fragment_external_geometry(source: &History, range: FragmentRange, item
 {
     let meta = &*item.meta;
     let ext = received_dependencies::external_refs(meta.members@);
-    let level = crate::publication::depth_value(range.head);
+    let level = crate::history::publication::depth_value(range.head);
     let hs = hashes(item);
     assert forall|i:int,j:int| #![trigger meta.members[i].parents[j]] 0 <= i < meta.members.len() && 0 <= j < meta.members[i].parents.len() implies
         match meta.members[i].parents[j] {
             ParentRef::Member(_) => true,
-            ParentRef::External(h) => !hs.contains(h) && (range.boundary@.contains(h) || crate::publication::depth_value(h) < level),
+            ParentRef::External(h) => !hs.contains(h) && (range.boundary@.contains(h) || crate::history::publication::depth_value(h) < level),
         } by {
         if let ParentRef::External(h) = meta.members[i].parents[j] { external_slot_geometry(source,range,item,selected,i,j,h); }
     }
@@ -392,11 +392,11 @@ proof fn head_reach_and_structure(source: &History, cert: &Certificate, item: &E
         assembly::internal_parent_slots(source,selected,item.meta.members@),
         forall|i:int| #![trigger item.meta.members[i]] 0 <= i < selected.len() ==>
             item.meta.members[i].parents.len() == export_item::parent_slots(source,selected[i]).len(),
-    ensures stream::publication_structure(crate::verifier_evidence::meta_value(&item.meta),hashes(item)),
-        placement_for(source,crate::verifier_evidence::meta_value(&item.meta),hashes(item)),
+    ensures stream::publication_structure(crate::admission::verifier_evidence::meta_value(&item.meta),hashes(item)),
+        placement_for(source,crate::admission::verifier_evidence::meta_value(&item.meta),hashes(item)),
         0 < selected.len(), item.meta.id is Commit ==> selected.len() == 1,
         forall|h:CommitHash| #![trigger item.meta.id->Fragment_0.boundary@.contains(h)] item.meta.id is Fragment && item.meta.id->Fragment_0.boundary@.contains(h) ==>
-            source.known(h) && crate::publication::depth_value(h) >= crate::publication::depth_value(item.meta.id->Fragment_0.head),
+            source.known(h) && crate::history::publication::depth_value(h) >= crate::history::publication::depth_value(item.meta.id->Fragment_0.head),
 {
     source.representation(); source.topology.hash_facts(); source.stored_depth_facts();
     let meta = &*item.meta;
@@ -442,7 +442,7 @@ proof fn head_reach_and_structure(source: &History, cert: &Certificate, item: &E
             }
             rc::incoming_edges(source,hs,meta.members@,selected);
             rc::connected_in_history(source,hs,meta.members@,selected,home);
-            rc::first_stops_match(source,parent_set(selected),ext,n_head,crate::publication::depth_value(head) as usize);
+            rc::first_stops_match(source,parent_set(selected),ext,n_head,crate::history::publication::depth_value(head) as usize);
             assert forall|i:int| 0 <= i < hs.len() implies !placement::below(source,range.boundary@,hs[i]) by {
                 selected.lemma_index_contains(i);
                 assert(source.certificate_member(meta.id,selected[i]@ as int));
@@ -476,7 +476,7 @@ proof fn attested_slot(source: &History, plan: &ExportPlan, cursor: &ExportCurso
 }
 
 pub(crate) open spec fn export_shape(source: &History, item: &ExportItem) -> bool {
-    let meta = crate::verifier_evidence::meta_value(&item.meta);
+    let meta = crate::admission::verifier_evidence::meta_value(&item.meta);
     let hs = hashes(item);
     &&& stream::publication_structure(meta,hs)
     &&& placement_for(source,meta,hs)
@@ -484,7 +484,7 @@ pub(crate) open spec fn export_shape(source: &History, item: &ExportItem) -> boo
     &&& hs.no_duplicates() && 0 < meta.members.len() && structure::targets(meta)
     &&& source.received_matches(hs,item.meta.members@)
     &&& forall|h:CommitHash| #![trigger meta.id->Fragment_0.boundary@.contains(h)] meta.id is Fragment
-        && meta.id->Fragment_0.boundary@.contains(h) ==> crate::publication::depth_value(h) >= crate::publication::depth_value(meta.id->Fragment_0.head)
+        && meta.id->Fragment_0.boundary@.contains(h) ==> crate::history::publication::depth_value(h) >= crate::history::publication::depth_value(meta.id->Fragment_0.head)
     &&& forall|i:int| #![trigger hs[i]] 0 <= i < hs.len() ==> source.known(hs[i])
         && resolved_parent_hashes(item,i) == source.event_parents(hs[i])
 }
@@ -512,15 +512,15 @@ proof fn export_certificate_shape(source: &History, cert: &Certificate, item: &E
 #[verifier::spinoff_prover]
 proof fn body_of_export(source: &History, item: &ExportItem, body: Seq<Seq<u8>>, limits: Limits)
     requires export_shape(source,item), source_payloads(source,hashes(item),body), export_fits(&*item.meta,limits,body),
-    ensures body_valid(crate::verifier_evidence::meta_value(&item.meta),limits,body,hashes(item)),
-        crate::wire_header_encode::encodable(&*item.meta),
+    ensures body_valid(crate::admission::verifier_evidence::meta_value(&item.meta),limits,body,hashes(item)),
+        crate::wire::header_encode::encodable(&*item.meta),
 {
     let hs = hashes(item);
     let meta = &*item.meta;
     if let ItemId::Fragment(r) = &meta.id {
-        assert(crate::publication::depth_value(r.head) > 0);
+        assert(crate::history::publication::depth_value(r.head) > 0);
         assert(r.boundary.len() <= limits.max_boundaries);
-        assert forall|h:CommitHash| r.boundary@.contains(h) implies crate::publication::depth_value(h) >= crate::publication::depth_value(r.head) by {
+        assert forall|h:CommitHash| r.boundary@.contains(h) implies crate::history::publication::depth_value(h) >= crate::history::publication::depth_value(r.head) by {
             assert(item.meta.id->Fragment_0.boundary@.contains(h));
         }
     } else {
@@ -530,7 +530,7 @@ proof fn body_of_export(source: &History, item: &ExportItem, body: Seq<Seq<u8>>,
     assert(structure::parents(*meta,limits));
     assert(structure::targets(*meta));
     assert(structure::header_valid(*meta,limits));
-    assert forall|i:int| #![trigger hs[i]] 0 <= i < hs.len() implies hs[i] == crate::commit_builder::identity(
+    assert forall|i:int| #![trigger hs[i]] 0 <= i < hs.len() implies hs[i] == crate::history::commit_builder::identity(
         item.meta.members[i].author,resolved_parent_hashes(item,i),body[i]) by {
         assert(item.meta.members[i].author == source.event_author(hs[i]));
     }
@@ -558,9 +558,9 @@ pub(crate) proof fn export_is_verifiable(source: &History, plan: &ExportPlan, cu
     requires source.topology.valid(), attested_plan(source,plan,cursor),
         source.export_item_outcome(plan,index,Ok(*item)),
         source_payloads(source,hashes(item),body), export_fits(&*item.meta,limits,body),
-    ensures body_valid(crate::verifier_evidence::meta_value(&item.meta),limits,body,hashes(item)),
-        crate::wire_header_encode::encodable(&*item.meta),
-        placement_for(source,crate::verifier_evidence::meta_value(&item.meta),hashes(item)),
+    ensures body_valid(crate::admission::verifier_evidence::meta_value(&item.meta),limits,body,hashes(item)),
+        crate::wire::header_encode::encodable(&*item.meta),
+        placement_for(source,crate::admission::verifier_evidence::meta_value(&item.meta),hashes(item)),
         source.received_matches(hashes(item),item.meta.members@),
         forall|i:int| #![trigger hashes(item)[i]] 0 <= i < hashes(item).len() ==> source.known(hashes(item)[i]),
 {

@@ -1,8 +1,8 @@
 //! Public callers connect staged progress and cumulative rejection counts to publication.
 use vstd::prelude::*;
-use crate::{batch_protocol::Batch, commit_hash::CommitHash,
-    ledger::Ledger, materialization_driver::Materialization,
-    materialization_feedback::Applied, materialization_invariants::{self as invariants, pending_aligned, staged}};
+use crate::{materialize::batch::Batch, commit_hash::CommitHash,
+    ledger::Ledger, materialize::Materialization,
+    materialize::feedback::Applied, materialize::invariants::{self as invariants, pending_aligned, staged}};
 verus! {
 
 pub(crate) proof fn pending_progress_is_bounded(driver:&Materialization)
@@ -24,7 +24,7 @@ pub(crate) proof fn pending_progress_is_bounded(driver:&Materialization)
     Materialization::source_consistency_definition();
 }
 
-pub(crate) fn completed_round<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,batch:Batch,report:Applied)
+pub(crate) fn completed_round(driver:&mut Materialization,ledger:&Ledger,batch:Batch,report:Applied)
     requires old(driver).checkpoint_consistent(),
     ensures final(driver).checkpoint_consistent(),
 {
@@ -57,7 +57,7 @@ pub(crate) fn completed_round<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,
     } }
 }
 
-pub(crate) fn planned_round<O,Q>(driver:&mut Materialization,ledger:&Ledger<O,Q>,budget:usize)
+pub(crate) fn planned_round(driver:&mut Materialization,ledger:&Ledger,budget:usize)
     requires old(driver).checkpoint_consistent(),
     ensures final(driver).checkpoint_consistent(),
 {

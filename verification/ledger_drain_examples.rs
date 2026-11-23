@@ -1,8 +1,8 @@
 //! Consumers of the checked drain and its finite-work premise.
 use crate::{
-    ledger_staging::StagedBind,
-    history::History, history_data::ItemId,
-    ledger_drain::{self, DrainBudget}, queue::Queue,
+    ledger::staging::StagedBind,
+    history::History, history::data::ItemId,
+    ledger::drain::{self as ledger_drain, DrainBudget}, queue::Queue,
 };
 use vstd::prelude::*;
 

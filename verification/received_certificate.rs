@@ -2,13 +2,13 @@
 //! the member handoff. Neither canonical geometry nor stored §6 coverage is
 //! assumed from the driver.
 use crate::{
-    assembly, attestation, bundle_meta::BundleMeta, certificate_recording, clock::NodeIdx,
-    commit_hash::CommitHash, coverage_bits, coverage_output, coverage_refinement as reach,
+    history::assembly, history::attestation, meta::BundleMeta, history::certificate_recording, history::clock::NodeIdx,
+    commit_hash::CommitHash, admission::coverage_bits, admission::coverage_output, coverage_refinement as reach,
     fragment_partition as partition, fragment_refinement as fragment, graph,
-    history::History, history_data::{ItemId, SignatureEvidence}, member_shape::{self, MemberShape, ParentRef},
-    placement_refinement as walk, received_dependencies, received_placement_refinement as placement,
-    received_readiness, storage, storage_refinement::{self, parent_set},
-    verifier_evidence::Verified, verifier_stream_refinement as stream, verifier_structure_refinement as structure,
+    history::History, history::data::{ItemId, SignatureEvidence}, meta::{self as member_shape, MemberShape, ParentRef},
+    placement_refinement as walk, history::received_dependencies, received_placement_refinement as placement,
+    history::received_readiness, history::storage, storage_refinement::{self, parent_set},
+    admission::verifier_evidence::Verified, verifier_stream_refinement as stream, verifier_structure_refinement as structure,
 };
 use vstd::prelude::*;
 
@@ -182,7 +182,7 @@ pub(crate) proof fn connected_in_history(history: &History, hashes: Seq<CommitHa
 }
 
 #[verifier::spinoff_prover]
-proof fn declared_exclusion(history: &History, range: crate::history_data::FragmentRange, hashes: Seq<CommitHash>,
+proof fn declared_exclusion(history: &History, range: crate::history::data::FragmentRange, hashes: Seq<CommitHash>,
     members: Seq<NodeIdx>, external: Set<CommitHash>)
     requires delivered_coordinates(history, hashes, members), placement::placement(history, range, hashes, external),
     ensures parent_set(members).disjoint(placement::excluded(history, range.boundary@)),
@@ -265,7 +265,7 @@ proof fn fragment_geometry(history: &History, meta: BundleMeta, hashes: Seq<Comm
     let head = members[h];
     let set = parent_set(members);
     let external = received_dependencies::external_refs(shapes);
-    let level = crate::publication::depth_value(range.head) as usize;
+    let level = crate::history::publication::depth_value(range.head) as usize;
     assert(history.read_state().hashes[range.head] == head);
     assert(history.topology.nodes_view()[head@ as int].hash == range.head);
     assert(history.topology.nodes_view()[head@ as int].depth == level);
@@ -313,7 +313,7 @@ pub(crate) proof fn received_recording_ready(history: &History, value: &Verified
     ensures certificate_recording::recording_ready(history, value.meta.id, members, evidence),
 {
     let hashes = value.hashes.contents();
-    let meta = crate::verifier_evidence::meta_value(&value.meta);
+    let meta = crate::admission::verifier_evidence::meta_value(&value.meta);
     let shapes = meta.members@;
     let id = meta.id;
     history.attested_core_pending_facts(members); history.admission_facts();
@@ -359,7 +359,7 @@ pub(crate) proof fn received_recording_ready(history: &History, value: &Verified
 /// inventory. Placement uses the old boundary/external roots throughout.
 #[verifier::spinoff_prover]
 pub(crate) proof fn use_delivered_handoff(before: &History, after: &History, value: &Verified,
-    ids: Seq<u64>, result: (Vec<crate::publication::Delivered>, Vec<NodeIdx>))
+    ids: Seq<u64>, result: (Vec<crate::history::publication::Delivered>, Vec<NodeIdx>))
     requires after.member_phase_result(before, value.hashes.contents(), value.meta.members@, ids, result),
         received_readiness::dependencies(value).subset_of(before.admitted_hashes()),
         received_readiness::placed(before, value),

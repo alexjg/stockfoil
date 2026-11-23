@@ -8,17 +8,17 @@ verus! {
 
 pub fn inclusive_interval_and_batch_boundaries() {
     let nodes = vec![NodeIdx::new(0), NodeIdx::new(3), NodeIdx::new(u32::MAX)];
-    let all = crate::clock::difference_range(&nodes, NodeIdx::new(u32::MAX), None);
+    let all = crate::history::clock::difference_range(&nodes, NodeIdx::new(u32::MAX), None);
     assert(all == (0usize, 3usize));
-    let without_zero = crate::clock::difference_range(&nodes, NodeIdx::new(3), Some(NodeIdx::new(0)));
+    let without_zero = crate::history::clock::difference_range(&nodes, NodeIdx::new(3), Some(NodeIdx::new(0)));
     assert(without_zero == (1usize, 2usize));
-    let backwards = crate::clock::difference_range(&nodes, NodeIdx::new(0), Some(NodeIdx::new(3)));
+    let backwards = crate::history::clock::difference_range(&nodes, NodeIdx::new(0), Some(NodeIdx::new(3)));
     assert(backwards.0 == backwards.1);
-    let zero = crate::events::batch_end(1, 3, 0);
+    let zero = crate::history::events::batch_end(1, 3, 0);
     assert(zero == 1);
-    let full = crate::events::batch_end(1, 3, usize::MAX);
+    let full = crate::history::events::batch_end(1, 3, usize::MAX);
     assert(full == 3);
-    let at_max = crate::events::batch_end(usize::MAX - 1, usize::MAX, usize::MAX);
+    let at_max = crate::history::events::batch_end(usize::MAX - 1, usize::MAX, usize::MAX);
     assert(at_max == usize::MAX);
 }
 

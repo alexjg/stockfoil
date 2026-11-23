@@ -1,6 +1,6 @@
 //! Consumers of the actual staged queue entry points.
 use crate::{
-    admission_value::Admission, commit_hash::CommitHash, history::History,
+    admission::Admission, commit_hash::CommitHash, history::History,
     queue::{self, Entry, Evicted, Queue, QueueNext},
 };
 use vstd::prelude::*;

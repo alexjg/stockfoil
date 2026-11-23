@@ -1,7 +1,7 @@
 //! Consumers call the real exported types/methods, without validity premises.
 use vstd::prelude::*;
-use crate::{history::{History, Ancestry}, api_error::Error, commit_hash::CommitHash,
-    author::Author, topology::Topology, topology_examples::add,
+use crate::{history::{History, Ancestry}, error::Error, commit_hash::CommitHash,
+    author::Author, history::topology::Topology, topology_examples::add,
     write_permissions::WritePermissions, write_permission::WritePermission};
 
 verus! {

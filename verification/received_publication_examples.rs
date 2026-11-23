@@ -2,24 +2,24 @@
 //! No certificate, signature or untrusted-driver-gate theorem is asserted.
 use vstd::prelude::*;
 use crate::{author::Author, commit_hash::CommitHash, history::History,
-    member_shape::{MemberShape, ParentRef}, received_dependencies};
+    meta::{MemberShape, ParentRef}, history::received_dependencies};
 
 verus! {
 /// Compose the real placement check and member handoff up to recording.
 #[verifier::spinoff_prover]
-pub(crate) fn checked_fragment_handoff(history: &mut History, value: &crate::verifier_evidence::Verified,
-    payloads: &[u64]) -> (out: Option<Vec<crate::clock::NodeIdx>>)
-    requires old(history).attested_core(), crate::received_readiness::resource(old(history), value),
+pub(crate) fn checked_fragment_handoff(history: &mut History, value: &crate::admission::verifier_evidence::Verified,
+    payloads: &[u64]) -> (out: Option<Vec<crate::history::clock::NodeIdx>>)
+    requires old(history).attested_core(), crate::history::received_readiness::resource(old(history), value),
         value.meta.id is Fragment,
     ensures match out {
         None => *final(history) == *old(history),
         Some(indices) => final(history).attested_core_pending(indices@)
-            && crate::received_readiness::placed(final(history), value)
-            && (crate::received_publication::handoff_draft_headroom(old(history), value.meta.members@) ==>
+            && crate::history::received_readiness::placed(final(history), value)
+            && (crate::history::received_publication::handoff_draft_headroom(old(history), value.meta.members@) ==>
                 final(history).draft_work_bounded()),
     },
 {
-    use crate::received_readiness::{self, Readiness};
+    use crate::history::received_readiness::{self, Readiness};
     let ghost before = *history;
     if let Ok(Readiness::Ready { .. }) = received_readiness::readiness(history, value) {
         proof { history.attested_core_facts(); }
@@ -27,7 +27,7 @@ pub(crate) fn checked_fragment_handoff(history: &mut History, value: &crate::ver
         if let Ok((_, indices)) = result {
             proof {
                 before.attested_core_facts(); before.admission_facts(); history.admission_facts();
-                if let crate::history_data::ItemId::Fragment(range) = &value.meta.id {
+                if let crate::history::data::ItemId::Fragment(range) = &value.meta.id {
                     crate::attestation_growth::preserve_received_placement(
                         &before, history, *range, value.hashes.contents(), value.external@);
                 }
@@ -41,22 +41,22 @@ pub(crate) fn checked_fragment_handoff(history: &mut History, value: &crate::ver
 /// The real checked byte-stage verdict and readiness check supply the
 /// publication premises. This consumer has no host bind/interleaving step.
 #[verifier::spinoff_prover]
-pub(crate) fn checked_received_publication(history: &mut History, value: &crate::verifier_evidence::Verified,
-    payloads: &[u64], transcript: Ghost<Seq<Seq<u8>>>) -> (out: Option<crate::admission_session::Receipt>)
+pub(crate) fn checked_received_publication(history: &mut History, value: &crate::admission::verifier_evidence::Verified,
+    payloads: &[u64], transcript: Ghost<Seq<Seq<u8>>>) -> (out: Option<crate::admission::session::Receipt>)
     requires old(history).draft_admission_ready(),
-        crate::verifier_stream_refinement::completed(value, crate::verifier_evidence::meta_value(&value.meta), transcript@),
-        crate::received_readiness::resource(old(history), value),
-        crate::received_publication::handoff_draft_headroom(old(history), value.meta.members@),
+        crate::verifier_stream_refinement::completed(value, crate::admission::verifier_evidence::meta_value(&value.meta), transcript@),
+        crate::history::received_readiness::resource(old(history), value),
+        crate::history::received_publication::handoff_draft_headroom(old(history), value.meta.members@),
     ensures final(history).draft_admission_ready(),
         match out {
-            Some(receipt) => crate::received_publish::publication_receipt(old(history), final(history), value, payloads@, receipt),
+            Some(receipt) => crate::history::received_publish::publication_receipt(old(history), final(history), value, payloads@, receipt),
             None => *final(history) == *old(history),
         },
 {
-    let ghost meta = crate::verifier_evidence::meta_value(&value.meta);
-    if let Ok(crate::received_readiness::Readiness::Ready { .. }) = crate::received_readiness::readiness(history, value) {
+    let ghost meta = crate::admission::verifier_evidence::meta_value(&value.meta);
+    if let Ok(crate::history::received_readiness::Readiness::Ready { .. }) = crate::history::received_readiness::readiness(history, value) {
         proof { crate::verifier_stream_refinement::completed_facts(value, meta, transcript@); }
-        match crate::received_publish::publish_verified(history, value, payloads) {
+        match crate::history::received_publish::publish_verified(history, value, payloads) {
             Ok(receipt) => return Some(receipt),
             Err(_) => return None,
         }
@@ -109,7 +109,7 @@ pub(crate) fn new_members_and_retransmission() {
     let hashes = vec![h0,h1];
     let shapes = vec![MemberShape {author:a,parents:vec![]},MemberShape {author:b,parents:vec![ParentRef::Member(0),ParentRef::Member(0)]}];
     assert(hashes@.no_duplicates());
-    assert(crate::member_shape::links_valid(shapes@));
+    assert(crate::meta::links_valid(shapes@));
     assert(history.received_matches(hashes@,shapes@));
     proof { reveal_with_fuel(received_dependencies::external_prefix,3); reveal_with_fuel(received_dependencies::row_external,3); }
     assert(received_dependencies::external_refs(shapes@) =~= Set::<CommitHash>::empty());

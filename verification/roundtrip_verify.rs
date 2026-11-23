@@ -1,9 +1,9 @@
 //! Drive the real verifier to completion for a fully delivered canonical
 //! body. Explicit resource bounds do not include any assumed verifier result.
 use crate::{
-    bundle_meta::{BundleMeta, Limits}, codec::canonical_payloads, commit_hash::CommitHash,
-    coverage_semantics, signature_rows, verifier_evidence::{self, EvidenceVerifier, Verified},
-    verifier_stream::Verifier, verifier_stream_refinement as stream,
+    meta::{BundleMeta, Limits}, codec::canonical_payloads, commit_hash::CommitHash,
+    coverage_semantics, admission::signature_rows, admission::verifier_evidence::{self, EvidenceVerifier, Verified},
+    admission::verifier_stream::Verifier, verifier_stream_refinement as stream,
     verifier_structure_refinement as structure,
 };
 use std::sync::Arc;
@@ -26,13 +26,13 @@ pub(crate) open spec fn body_valid(meta: BundleMeta, limits: Limits, body: Seq<S
 }
 
 #[verifier::spinoff_prover]
-proof fn evidence_cannot_reject(meta: BundleMeta, hashes: Seq<CommitHash>, error: crate::api_error::Error)
+proof fn evidence_cannot_reject(meta: BundleMeta, hashes: Seq<CommitHash>, error: crate::error::Error)
     requires evidence_accepts(meta, hashes),
     ensures !EvidenceVerifier::rejected(meta, hashes, error),
 {
     if EvidenceVerifier::rejected(meta, hashes, error) {
         match error {
-            crate::api_error::Error::MissingSignature {member,..} => {
+            crate::error::Error::MissingSignature {member,..} => {
                 assert(coverage_semantics::evidence_covers(meta.members@,meta.evidence@,member as int));
             },
             _ => {
@@ -139,10 +139,10 @@ pub(crate) fn verify_body(meta: &Arc<BundleMeta>, limits: &Limits, members: &[Ar
 
 #[verifier::spinoff_prover]
 proof fn aligned_costs(a: &BundleMeta, b: &BundleMeta, n: nat)
-    requires crate::wire_header::metadata_agrees(a,b), n <= a.members.len(),
-    ensures crate::member_shape::parent_count(a.members@,n) == crate::member_shape::parent_count(b.members@,n),
-        crate::coverage_run::cost_prefix(a.members@,n as int) == crate::coverage_run::cost_prefix(b.members@,n as int),
-        crate::received_dependencies::external_prefix(a.members@,n) == crate::received_dependencies::external_prefix(b.members@,n),
+    requires crate::wire::header::metadata_agrees(a,b), n <= a.members.len(),
+    ensures crate::meta::parent_count(a.members@,n) == crate::meta::parent_count(b.members@,n),
+        crate::admission::coverage_run::cost_prefix(a.members@,n as int) == crate::admission::coverage_run::cost_prefix(b.members@,n as int),
+        crate::history::received_dependencies::external_prefix(a.members@,n) == crate::history::received_dependencies::external_prefix(b.members@,n),
     decreases n,
 {
     if n > 0 {
@@ -153,44 +153,44 @@ proof fn aligned_costs(a: &BundleMeta, b: &BundleMeta, n: nat)
 
 #[verifier::spinoff_prover]
 pub(crate) proof fn aligned_shapes(a: &BundleMeta, b: &BundleMeta, hashes: Seq<CommitHash>)
-    requires crate::wire_header::metadata_agrees(a,b),
+    requires crate::wire::header::metadata_agrees(a,b),
     ensures crate::coverage_refinement::member_graph(a.members@) == crate::coverage_refinement::member_graph(b.members@),
-        crate::member_shape::parent_count(a.members@,a.members.len() as nat) == crate::member_shape::parent_count(b.members@,b.members.len() as nat),
-        crate::member_shape::links_valid(a.members@) ==> crate::member_shape::links_valid(b.members@),
-        crate::received_dependencies::external_refs(a.members@) == crate::received_dependencies::external_refs(b.members@),
+        crate::meta::parent_count(a.members@,a.members.len() as nat) == crate::meta::parent_count(b.members@,b.members.len() as nat),
+        crate::meta::links_valid(a.members@) ==> crate::meta::links_valid(b.members@),
+        crate::history::received_dependencies::external_refs(a.members@) == crate::history::received_dependencies::external_refs(b.members@),
         forall|i:int| #![trigger a.members[i]] #![trigger b.members[i]] 0 <= i < a.members.len() ==>
-            crate::member_shape::resolved_parents(hashes.take(i),a.members[i])
-                == crate::member_shape::resolved_parents(hashes.take(i),b.members[i]),
+            crate::meta::resolved_parents(hashes.take(i),a.members[i])
+                == crate::meta::resolved_parents(hashes.take(i),b.members[i]),
         forall|i:int| #![trigger a.members[i]] #![trigger b.members[i]] 0 <= i < a.members.len() ==>
-            crate::member_shape::resolved_parents(hashes,a.members[i]) == crate::member_shape::resolved_parents(hashes,b.members[i]),
+            crate::meta::resolved_parents(hashes,a.members[i]) == crate::meta::resolved_parents(hashes,b.members[i]),
 {
     aligned_costs(a,b,a.members.len() as nat);
     let ga = crate::coverage_refinement::member_graph(a.members@);
     let gb = crate::coverage_refinement::member_graph(b.members@);
     assert forall|i:int| 0 <= i < ga.len() implies ga[i] == gb[i] by { assert(a.members[i].parents@ == b.members[i].parents@); }
     assert(ga =~= gb);
-    if crate::member_shape::links_valid(a.members@) {
+    if crate::meta::links_valid(a.members@) {
         assert forall|i:int,j:int| #![trigger b.members[i].parents[j]] 0 <= i < b.members.len()
             && 0 <= j < b.members[i].parents.len() implies match b.members[i].parents[j] {
-                crate::member_shape::ParentRef::Member(p) => p < i,
-                crate::member_shape::ParentRef::External(_) => true,
+                crate::meta::ParentRef::Member(p) => p < i,
+                crate::meta::ParentRef::External(_) => true,
             } by { assert(b.members[i].parents[j] == a.members[i].parents[j]); }
     }
     assert forall|i:int| #![trigger a.members[i]] #![trigger b.members[i]] 0 <= i < a.members.len() implies
-        crate::member_shape::resolved_parents(hashes.take(i),a.members[i])
-            == crate::member_shape::resolved_parents(hashes.take(i),b.members[i]) by {
+        crate::meta::resolved_parents(hashes.take(i),a.members[i])
+            == crate::meta::resolved_parents(hashes.take(i),b.members[i]) by {
         assert(a.members[i].parents@ == b.members[i].parents@);
     }
 }
 
 #[verifier::spinoff_prover]
 pub(crate) proof fn decoding_preserves_body_valid(a: &BundleMeta, b: &BundleMeta, limits: Limits, body: Seq<Seq<u8>>, hashes: Seq<CommitHash>)
-    requires crate::wire_header::metadata_agrees(a,b), body_valid(*a,limits,body,hashes),
+    requires crate::wire::header::metadata_agrees(a,b), body_valid(*a,limits,body,hashes),
     ensures body_valid(*b,limits,body,hashes),
 {
     aligned_costs(a,b,a.members.len() as nat);
     aligned_shapes(a,b,hashes);
-    crate::stdlib::commit_order_model();
+    crate::trusted::stdlib::commit_order_model();
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     if a.id is Fragment {
         let old = a.id->Fragment_0;
@@ -203,23 +203,23 @@ pub(crate) proof fn decoding_preserves_body_valid(a: &BundleMeta, b: &BundleMeta
     assert(structure::external_valid(*b,hashes)) by {
         assert forall|i:int,j:int| #![trigger b.members[i].parents[j]] 0 <= i < b.members.len()
             && 0 <= j < b.members[i].parents.len() implies match b.members[i].parents[j] {
-                crate::member_shape::ParentRef::Member(_) => true,
-                crate::member_shape::ParentRef::External(h) => !hashes.contains(h) && match b.id {
-                    crate::history_data::ItemId::Commit(_) => true,
-                    crate::history_data::ItemId::Fragment(range) => range.boundary@.contains(h)
-                        || crate::publication::depth_value(h) < crate::publication::depth_value(range.head),
+                crate::meta::ParentRef::Member(_) => true,
+                crate::meta::ParentRef::External(h) => !hashes.contains(h) && match b.id {
+                    crate::history::data::ItemId::Commit(_) => true,
+                    crate::history::data::ItemId::Fragment(range) => range.boundary@.contains(h)
+                        || crate::history::publication::depth_value(h) < crate::history::publication::depth_value(range.head),
                 },
             } by { assert(a.members[i].parents[j] == b.members[i].parents[j]); }
     };
     assert(structure::head(a.id) == structure::head(b.id));
     let h = choose|i:int| 0 <= i < hashes.len() && hashes[i] == structure::head(a.id) && structure::closed_under_head(a.members@,i);
     assert(structure::closed_under_head(b.members@,h));
-    assert forall|i:int| #![trigger hashes[i]] 0 <= i < hashes.len() implies hashes[i] == crate::commit_builder::identity(
-        b.members[i].author, crate::member_shape::resolved_parents(hashes.take(i),b.members[i]),body[i]) by {
+    assert forall|i:int| #![trigger hashes[i]] 0 <= i < hashes.len() implies hashes[i] == crate::history::commit_builder::identity(
+        b.members[i].author, crate::meta::resolved_parents(hashes.take(i),b.members[i]),body[i]) by {
         assert(a.members[i].author == b.members[i].author);
     }
-    assert forall|i:int| #![trigger hashes[i]] 0 <= i < hashes.len() implies crate::member_hashes::MemberHashes::member_allowed(hashes[i],b.id) by {
-        assert(crate::member_hashes::MemberHashes::member_allowed(hashes[i],a.id));
+    assert forall|i:int| #![trigger hashes[i]] 0 <= i < hashes.len() implies crate::admission::member_hashes::MemberHashes::member_allowed(hashes[i],b.id) by {
+        assert(crate::admission::member_hashes::MemberHashes::member_allowed(hashes[i],a.id));
     }
     assert forall|i:int| 0 <= i < b.members.len() implies #[trigger] coverage_semantics::evidence_covers(b.members@,b.evidence@,i) by {
         assert(coverage_semantics::evidence_covers(a.members@,a.evidence@,i));

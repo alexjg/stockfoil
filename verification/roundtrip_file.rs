@@ -2,14 +2,14 @@
 //! publication kernel. The host delivers the complete file and supplies
 //! handles in member order; no streaming ticket or remote liveness is assumed.
 use crate::{
-    admission_session::Receipt, api_error::Error, bundle_meta::{BundleMeta, Limits},
-    codec::{Codec, Concatenated, canonical_payloads}, commit_hash::CommitHash, format_id::FormatId,
-    history::History, history_data::{ItemId, PayloadId}, member_shape::{parent_count,resolved_parents},
-    received_dependencies::{dependency_set, external_refs}, received_placement_refinement as placement,
-    received_publish::{publish_verified,same_item}, received_readiness::{self, Readiness},
-    received_publication::handoff_draft_headroom, roundtrip_verify::{self, body_valid},
-    verifier_evidence::{Verified,meta_value}, verifier_stream_refinement as stream,
-    wire_header, wire_header_encode, wire_header_model, wire_primitives,
+    admission::session::Receipt, error::Error, meta::{BundleMeta, Limits},
+    codec::{Codec, Concatenated, canonical_payloads}, commit_hash::CommitHash, meta::FormatId,
+    history::History, history::data::{ItemId, PayloadId}, meta::{parent_count,resolved_parents},
+    history::received_dependencies::{dependency_set, external_refs}, received_placement_refinement as placement,
+    history::received_publish::{publish_verified,same_item}, history::received_readiness::{self, Readiness},
+    history::received_publication::handoff_draft_headroom, roundtrip_verify::{self, body_valid},
+    admission::verifier_evidence::{Verified,meta_value}, verifier_stream_refinement as stream,
+    wire::header as wire_header, wire::header_encode as wire_header_encode, wire::header_model as wire_header_model, wire::primitives as wire_primitives,
 };
 use std::sync::Arc;
 use vstd::prelude::*;
@@ -196,8 +196,8 @@ proof fn actual_receiver_ready(history: &History, original: &BundleMeta, verifie
     roundtrip_verify::aligned_shapes(original,meta,hashes);
     verified.evidence_facts();
     let external = verified.external@;
-    crate::received_dependencies::external_bound(meta.members@,meta.members.len() as nat);
-    crate::stdlib::commit_order_model();
+    crate::history::received_dependencies::external_bound(meta.members@,meta.members.len() as nat);
+    crate::trusted::stdlib::commit_order_model();
     broadcast use vstd::std_specs::btree::axiom_spec_btree_set_len;
     assert(verified.external.len() == external.len());
     if meta.id is Fragment {

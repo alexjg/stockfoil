@@ -1,7 +1,7 @@
 //! Checked callers of the actual public local-change API.
 use vstd::prelude::*;
-use crate::{api_error::Error, document::Document, drive_error::DriveError, materialization_driver::Materialization,
-    materializer::Materializer, step_examples::Recording};
+use crate::{error::Error, document::Document, drive_error::DriveError, materialize::Materialization,
+    materialize::materializer::Materializer, step_examples::Recording};
 verus! {
 fn no_commit(state:&mut Recording) -> (out:Result<Option<Vec<u8>>,u8>)
     ensures out == Ok(None), final(state).applied,
@@ -10,7 +10,7 @@ fn edit_error(state:&mut Recording) -> (out:Result<Option<Vec<u8>>,u8>)
     ensures out == Err(23), final(state).applied,
 { state.applied = true; Err(23) }
 
-pub(crate) fn denied_change<C,O,Q>(driver:&mut Materialization,document:&mut Document<C,O,Q>,state:&mut Recording)
+pub(crate) fn denied_change<C>(driver:&mut Materialization,document:&mut Document<C>,state:&mut Recording)
     requires !old(driver).edit_ready(&old(document).ledger_view()),
 {
     let ghost before = *driver; let ghost old_doc = *document; let ghost initial = *state;
@@ -22,7 +22,7 @@ pub(crate) fn denied_change<C,O,Q>(driver:&mut Materialization,document:&mut Doc
             && match result {
                 Err(e) => *driver == edited && *document == old_doc && out == Err(e),
                 Ok(None) => *driver == edited && *document == old_doc && out == Ok(None),
-                Ok(Some(bytes)) => exists|shared:std::sync::Arc<[u8]>,parents:Vec<crate::commit_hash::CommitHash>,published:Result<crate::draft::Draft,Error>|
+                Ok(Some(bytes)) => exists|shared:std::sync::Arc<[u8]>,parents:Vec<crate::commit_hash::CommitHash>,published:Result<crate::ledger::Draft,Error>|
                     (*shared)@ == bytes@ && parents@ == edited.checkpoint_view().cursor_view().target_view().heads_view()
                     && document.byte_commit_outcome(&old_doc,shared,Some(parents),published)
                     && driver.finish_edit_outcome(&edited,&document.ledger_view(),published,out),
@@ -32,7 +32,7 @@ pub(crate) fn denied_change<C,O,Q>(driver:&mut Materialization,document:&mut Doc
     }
 }
 
-pub(crate) fn no_commit_change<C,O,Q>(driver:&mut Materialization,document:&mut Document<C,O,Q>,state:&mut Recording)
+pub(crate) fn no_commit_change<C>(driver:&mut Materialization,document:&mut Document<C>,state:&mut Recording)
     requires old(driver).edit_ready(&old(document).ledger_view()),
 {
     let ghost before = *driver; let ghost old_doc = *document; let ghost initial = *state;
@@ -42,7 +42,7 @@ pub(crate) fn no_commit_change<C,O,Q>(driver:&mut Materialization,document:&mut 
     assert(state.applied && *document == old_doc && driver.same_except_owner(&before));
 }
 
-pub(crate) fn failing_change<C,O,Q>(driver:&mut Materialization,document:&mut Document<C,O,Q>,state:&mut Recording)
+pub(crate) fn failing_change<C>(driver:&mut Materialization,document:&mut Document<C>,state:&mut Recording)
     requires old(driver).edit_ready(&old(document).ledger_view()),
 {
     let ghost before = *driver; let ghost old_doc = *document; let ghost initial = *state;

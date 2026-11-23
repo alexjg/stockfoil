@@ -1,6 +1,6 @@
 //! Compose the actual header writer and reader under the wire bounds. The
 //! reported payload length excludes the outer magic and length word.
-use crate::{api_error::Error, bundle_meta::{BundleMeta, Limits}, wire_header, wire_header_encode};
+use crate::{error::Error, meta::{BundleMeta, Limits}, wire::header as wire_header, wire::header_encode as wire_header_encode};
 use vstd::prelude::*;
 
 verus! {

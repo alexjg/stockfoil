@@ -1,6 +1,6 @@
 //! Read coordinates preserved by append; no runtime graph snapshot is needed.
 use vstd::prelude::*;
-use crate::{clock::{NodeIdx, below}, commit_hash::CommitHash, tree::Clock};
+use crate::{history::clock::{NodeIdx, below}, commit_hash::CommitHash, history::tree::Clock};
 
 verus! {
 
@@ -60,7 +60,7 @@ impl ReadState {
             self.labels.subrange(0, old.labels.len() as int) == old.labels,
             self.hashes == old.hashes.insert(hash, idx), !old.hashes.contains_key(hash),
             old.graph.is_prefix_of(self.graph), chain <= old.tables.len(),
-            self.tables == crate::chain_tables::extended(old.tables, chain, idx),
+            self.tables == crate::history::chain_tables::extended(old.tables, chain, idx),
         ensures self.extends(old),
     {
         reveal(ReadState::extends);

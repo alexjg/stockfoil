@@ -1,8 +1,8 @@
 //! Stored hash/author indexes discharge resolution and selector-list premises.
 use vstd::prelude::*;
-use crate::{author::Author, clock::{NodeIdx, below}, commit_hash::CommitHash,
-    indexes::{self, HashIndex, AuthorIndex}, storage::{self, Node}, tree::Clock,
-    difference::tables_view, graph};
+use crate::{author::Author, history::clock::{NodeIdx, below}, commit_hash::CommitHash,
+    history::indexes::{self, HashIndex, AuthorIndex}, history::storage::{self, Node}, history::tree::Clock,
+    history::difference::tables_view, graph};
 use crate::storage_refinement::{graph_of, parent_set};
 use crate::chain_selection_refinement::{self as selection, labels, authors, sound};
 

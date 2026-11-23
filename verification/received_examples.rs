@@ -1,7 +1,7 @@
 //! Checked data-check composition, not an assumed signature/driver gate.
 use vstd::prelude::*;
-use crate::{author::Author, commit_hash::CommitHash, history::History, history_data::ItemId,
-    member_shape::{MemberShape, ParentRef}, received_dependencies};
+use crate::{author::Author, commit_hash::CommitHash, history::History, history::data::ItemId,
+    meta::{MemberShape, ParentRef}, history::received_dependencies};
 
 verus! {
 pub(crate) open spec fn step_ready(history: &History, hashes: Seq<CommitHash>, members: Seq<MemberShape>, id: ItemId, target: int) -> bool {
@@ -81,8 +81,8 @@ pub(crate) fn received_root_checks() {
     proof { history.representation(); }
     assert(history.event_parents(h) == history.parent_hashes(_root));
     assert(history.event_parents(h) =~= Seq::<CommitHash>::empty());
-    assert(crate::member_shape::links_valid(correct@));
-    assert(crate::member_shape::resolved_parents(hashes@,correct@[0]) =~= Seq::<CommitHash>::empty());
+    assert(crate::meta::links_valid(correct@));
+    assert(crate::meta::resolved_parents(hashes@,correct@[0]) =~= Seq::<CommitHash>::empty());
     assert(history.received_matches(hashes@,correct@));
     let valid = history.check_received_members(&hashes,&correct);
     assert(valid is Ok);
@@ -102,7 +102,7 @@ pub(crate) fn malformed_links_and_scope() {
     proof { history.empty_facts(); history.representation(); }
     let future = vec![MemberShape {author:a,parents:vec![ParentRef::Member(0)]}];
     assert(future@[0].parents@[0] == ParentRef::Member(0));
-    assert(!crate::member_shape::links_valid(future@));
+    assert(!crate::meta::links_valid(future@));
     let rejected = history.check_received_members(&vec![h],&future);
     assert(rejected is Err);
     let mismatch = history.check_received_members(&vec![],&future);
@@ -111,7 +111,7 @@ pub(crate) fn malformed_links_and_scope() {
     // hashes, placement or byte reconstruction. Unknown repeated hashes pass.
     let duplicate = vec![MemberShape {author:a,parents:vec![]},MemberShape {author:a,parents:vec![]}];
     assert(!history.known(h));
-    assert(crate::member_shape::links_valid(duplicate@));
+    assert(crate::meta::links_valid(duplicate@));
     let accepted = history.check_received_members(&vec![h,h],&duplicate);
     assert(accepted is Ok);
 }

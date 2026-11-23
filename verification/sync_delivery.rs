@@ -2,11 +2,11 @@
 //! is the batch's byte-verified operations, not trusted publication receipts.
 //! Transport delivery and host replies are explicit: a rejection is not a
 //! completed sync. The schedule need not agree with arrival order.
-use crate::{admission_value::Admission, api_error::Error,
+use crate::{admission::Admission, error::Error,
     delivery_accounting::{installed_operation, parked_without_eviction, removed_installed},
-    export_item::ExportItem, format_id::FormatId, history::History, history_data::ItemId,
-    ledger_admit::{self,Received}, ledger_drain::{self,DrainBudget},
-    ledger_staging::{StagedBind,staging_ready}, queue::{Queue,same_origin,same_operation,preserves_origins},
+    history::export_item::ExportItem, meta::FormatId, history::History, history::data::ItemId,
+    ledger::admit::{self as ledger_admit,Received}, ledger::drain::{self as ledger_drain,DrainBudget},
+    ledger::staging::{StagedBind,staging_ready}, queue::{Queue,same_origin,same_operation,preserves_origins},
     roundtrip_export::hashes, sync_snapshot::{self,batch_accounted_for,slot_accounted_for,
         matches_export,only_batch_entries,parked_for}};
 use vstd::prelude::*;
@@ -18,7 +18,7 @@ pub(crate) open spec fn verified_offer_for(op: Admission, item: &ExportItem, his
     &&& op.transport_ready() && driver.history_identity() == history.history_id()
     &&& driver.session_view().is_place() && driver.observations() == (None,None)
     &&& matches_export(op,item)
-    &&& crate::wire_header::metadata_agrees(&*item.meta,&*driver.session_view().verified_view().unwrap().meta)
+    &&& crate::wire::header::metadata_agrees(&*item.meta,&*driver.session_view().verified_view().unwrap().meta)
 }
 
 /// A queue visit may change the missing hash, but membership of that hash in
@@ -254,8 +254,8 @@ pub(crate) fn deliver_verified_batch<B: StagedBind>(history: &mut History, queue
 /// the offer vector is in plan order, so delivery intentionally runs it
 /// backwards. `deliver_verified_batch` also accepts other arrival orders.
 #[verifier::spinoff_prover]
-pub(crate) fn deliver_replay_delta<B: StagedBind>(source: &History, cursor: &crate::export_cursor::ExportCursor,
-    plan: &crate::export_plan::ExportPlan, history: &mut History, queue: &mut Queue<ItemId>, expected: &FormatId,
+pub(crate) fn deliver_replay_delta<B: StagedBind>(source: &History, cursor: &crate::history::export_cursor::ExportCursor,
+    plan: &crate::history::export_plan::ExportPlan, history: &mut History, queue: &mut Queue<ItemId>, expected: &FormatId,
     offers: Vec<Admission>, bind: &mut B, Ghost(budget): Ghost<DrainBudget>, Ghost(items): Ghost<Seq<ExportItem>>)
     -> (out: Result<(),Error>)
     requires source.topology.valid(), source.export_delta(cursor,plan), sync_snapshot::exact_items(source,plan,items),

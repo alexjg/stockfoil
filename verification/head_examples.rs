@@ -1,7 +1,7 @@
 //! Real head updates and hash-resolved queries, including the duplicate-count trap.
 use vstd::prelude::*;
-use crate::{author::Author, commit_hash::CommitHash, topology::Topology, topology_examples::add,
-    graph, storage_refinement::parent_set, clock::below};
+use crate::{author::Author, commit_hash::CommitHash, history::topology::Topology, topology_examples::add,
+    graph, storage_refinement::parent_set, history::clock::below};
 
 verus! {
 

@@ -1,19 +1,19 @@
 //! Concrete public replay witnesses: nonempty cascades, payloads and captured reset.
 use vstd::prelude::*;
 use crate::{author::Author,commit_hash::CommitHash,history::History,history_equivalence as eq,
-    batch_protocol::EventView,checkpoint::Checkpoint,ledger::Ledger,
-    materialization_driver::Materialization,materialization_feedback::{Applied,Rejection},
-    materialization_events as events,materialization_source as source,materialization_start::Inputs,
-    replay_feedback as replay,view::{MaterializationCursor,ViewPoint},write_permissions::WritePermissions,
+    materialize::batch::EventView,materialize::checkpoint::Checkpoint,ledger::Ledger,
+    materialize::Materialization,materialize::feedback::{Applied,Rejection},
+    materialize::events as events,materialize::source as source,materialize::start::Inputs,
+    replay_feedback as replay,materialize::view::{MaterializationCursor,ViewPoint},write_permissions::WritePermissions,
     write_permission::WritePermission};
 
 verus! {
 
-proof fn two_deliveries<O,Q>(driver: &Materialization,ledger: &Ledger<O,Q>,batch: &crate::batch_protocol::Batch,
+proof fn two_deliveries(driver: &Materialization,ledger: &Ledger,batch: &crate::materialize::batch::Batch,
     checkpoint: &Checkpoint,supports: bool,root: CommitHash,child: CommitHash)
     requires replay::planned(driver,ledger,batch,checkpoint,supports,2),root != child,
         checkpoint.progress_view() is Some,checkpoint.progress_view().unwrap().applied == 0,
-        checkpoint.rejected_view().is_empty(),crate::materialization_start::empty_base(&checkpoint.cursor_view()),
+        checkpoint.rejected_view().is_empty(),crate::materialize::start::empty_base(&checkpoint.cursor_view()),
         ledger.history_view().causal_from(checkpoint.progress_view().unwrap().delivery_heads@) == Set::empty().insert(root).insert(child),
         ledger.history_view().authorized_from(checkpoint.progress_view().unwrap().target.heads_view(),&checkpoint.progress_view().unwrap().target.permissions_view()) == Set::empty().insert(root).insert(child),
         ledger.history_view().strict_ancestor(root,child),
@@ -32,7 +32,7 @@ proof fn two_deliveries<O,Q>(driver: &Materialization,ledger: &Ledger<O,Q>,batch
         && driver.plan_outcome(&p,ledger,2,Ok(Some(*batch))) && driver.plan_errors(&p,ledger,2,Ok(Some(*batch)));
     before.initial_facts(); before.representation();
     driver.plan_facts(&before,ledger,2,Ok(Some(*batch)));
-    let (origin,records) = choose|s: source::Source,r: Seq<crate::change_plan::Change>| driver.issued_from(&before,history,&ledger.permissions_view(),2,batch,s,r);
+    let (origin,records) = choose|s: source::Source,r: Seq<crate::history::change_plan::Change>| driver.issued_from(&before,history,&ledger.permissions_view(),2,batch,s,r);
     let input = choose|i: Inputs| i.matches(history,&before.checkpoint,&ledger.permissions_view(),supports) && i.started(history,&origin);
     input.target.same_authorization(&checkpoint.progress_view().unwrap().target,history);
     assert(input.base.delivery_view() =~= Seq::<CommitHash>::empty());
@@ -47,8 +47,8 @@ proof fn two_deliveries<O,Q>(driver: &Materialization,ledger: &Ledger<O,Q>,batch
     assert(origin.selected() =~= Set::empty().insert(root).insert(child));
     assert(origin.selected().len() == 2);
     assert(records.len() == 2);
-    let hashes = crate::change_plan::hashes(records);
-    assert(crate::change_plan::eligible(history,origin.selected().difference(hashes.take(0).to_set()),hashes[0]));
+    let hashes = crate::history::change_plan::hashes(records);
+    assert(crate::history::change_plan::eligible(history,origin.selected().difference(hashes.take(0).to_set()),hashes[0]));
     assert(hashes.take(0) =~= Seq::<CommitHash>::empty());
     assert(hashes[0] == root);
     assert(hashes[1] == child);
@@ -57,7 +57,7 @@ proof fn two_deliveries<O,Q>(driver: &Materialization,ledger: &Ledger<O,Q>,batch
     assert(events::record_event(history,&before.checkpoint,records[1]) =~= seq![EventView::Deliver {hash:child,author:history.event_author(child),parents:history.event_parents(child),payload:records[1].payload,active:true}]);
     reveal_with_fuel(events::translated,3);
     assert(records.drop_last() =~= seq![records[0]]);
-    assert(records.drop_last().drop_last() =~= Seq::<crate::change_plan::Change>::empty());
+    assert(records.drop_last().drop_last() =~= Seq::<crate::history::change_plan::Change>::empty());
     assert(batch.events_view() =~= seq![events::record_event(history,&before.checkpoint,records[0])[0],events::record_event(history,&before.checkpoint,records[1])[0]]);
     reveal_with_fuel(events::deliveries,3); reveal_with_fuel(events::active_deliveries,3); reveal_with_fuel(events::count,3);
     assert(batch.events_view().drop_last() =~= seq![batch.events_view()[0]]);
@@ -66,10 +66,10 @@ proof fn two_deliveries<O,Q>(driver: &Materialization,ledger: &Ledger<O,Q>,batch
 
 proof fn singleton_rejection(report: &Applied,hash: CommitHash)
     requires report.rejected.len() == 1,report.rejected[0].hash == hash,
-    ensures crate::materialization_feedback::rejection_hashes(report.rejected@).to_set() == Set::empty().insert(hash),
-        crate::materialization_feedback::rejection_hashes(report.rejected@).to_set().len() == 1,
+    ensures crate::materialize::feedback::rejection_hashes(report.rejected@).to_set() == Set::empty().insert(hash),
+        crate::materialize::feedback::rejection_hashes(report.rejected@).to_set().len() == 1,
 {
-    let hashes = crate::materialization_feedback::rejection_hashes(report.rejected@);
+    let hashes = crate::materialize::feedback::rejection_hashes(report.rejected@);
     assert(hashes =~= seq![hash]);
     assert forall|h: CommitHash| hashes.to_set().contains(h) == (h == hash) by {
         if hashes.to_set().contains(h) {
@@ -83,10 +83,10 @@ proof fn singleton_rejection(report: &Applied,hash: CommitHash)
 }
 
 /// Both reset and incremental paths; rejection order, reasons and payload duplicates differ.
-pub(crate) fn nonempty_feedback_replay(supports: bool,cascade: bool) {
+pub(crate) fn nonempty_feedback_replay(format: crate::meta::FormatId,supports: bool,cascade: bool) {
     let root = CommitHash([1;32]); let child = CommitHash([2;32]); let author = Author([3;32]);
     assert(root.0[0] != child.0[0]); assert(root != child);
-    let mut ta = crate::topology::Topology::new(); let mut tb = crate::topology::Topology::new();
+    let mut ta = crate::history::topology::Topology::new(); let mut tb = crate::history::topology::Topology::new();
     let ar = crate::replay_examples::add(&mut ta,root,author,&vec![],10);
     let pa = vec![root]; let ghost ra = pa@.map(|i: int,h: CommitHash| ta.hashes()[h]);
     assert(ra =~= seq![ar]); proof { crate::topology_examples::singleton_parent(ar); }
@@ -132,8 +132,8 @@ pub(crate) fn nonempty_feedback_replay(supports: bool,cascade: bool) {
         target.same_authorization(&checkpoint.progress_view().unwrap().target,&ha);
         assert(crate::replay_plan::resumable(&ha,&checkpoint));
     }
-    let a = Ledger {history:ha,author,options:(),permissions:WritePermissions::default(),policy_epoch:0,queue:()};
-    let b = Ledger {history:hb,author,options:(),permissions:WritePermissions::new().with_unlisted(WritePermission::Unbounded),policy_epoch:8,queue:()};
+    let a = Ledger {history:ha,author,options:crate::admission::ReceiveOptions::new(format.copied()),permissions:WritePermissions::default(),policy_epoch:0,queue:crate::queue::Queue::new()};
+    let b = Ledger {history:hb,author,options:crate::admission::ReceiveOptions::new(format),permissions:WritePermissions::new().with_unlisted(WritePermission::Unbounded),policy_epoch:8,queue:crate::queue::Queue::new()};
     proof { a.representation(); b.representation(); }
     let (mut left,mut right,x,y) = replay::paired_resume_plan(&a,&b,&checkpoint,supports,2);
     proof { two_deliveries(&left,&a,&x,&checkpoint,supports,root,child); }
@@ -141,17 +141,17 @@ pub(crate) fn nonempty_feedback_replay(supports: bool,cascade: bool) {
     let ry = Applied {rejected:vec![Rejection {hash:root,reason:String::from("other reason"),cascade}],wanted:vec![root,child]};
     proof {
         singleton_rejection(&rx,root); singleton_rejection(&ry,root);
-        assert(crate::materialization_feedback::rejection_hashes(rx.rejected@) =~= seq![root]);
-        assert(crate::materialization_feedback::rejection_hashes(ry.rejected@) =~= seq![root]);
+        assert(crate::materialize::feedback::rejection_hashes(rx.rejected@) =~= seq![root]);
+        assert(crate::materialize::feedback::rejection_hashes(ry.rejected@) =~= seq![root]);
         assert(rx.wanted@.to_set() =~= Set::empty().insert(root).insert(child));
         assert(ry.wanted@.to_set() =~= Set::empty().insert(root).insert(child));
-        assert forall|h: CommitHash| crate::materialization_feedback::cascade_for(rx.rejected@,h) == crate::materialization_feedback::cascade_for(ry.rejected@,h) by {};
-        crate::materialization_feedback::rejection_hashes(rx.rejected@).to_set_ensures();
-        crate::materialization_feedback::rejection_hashes(ry.rejected@).to_set_ensures();
-        crate::materialization_feedback::rejection_hashes(rx.rejected@).unique_seq_to_set();
+        assert forall|h: CommitHash| crate::materialize::feedback::cascade_for(rx.rejected@,h) == crate::materialize::feedback::cascade_for(ry.rejected@,h) by {};
+        crate::materialize::feedback::rejection_hashes(rx.rejected@).to_set_ensures();
+        crate::materialize::feedback::rejection_hashes(ry.rejected@).to_set_ensures();
+        crate::materialize::feedback::rejection_hashes(rx.rejected@).unique_seq_to_set();
         assert(left.protocol.pending_value().unwrap().next.rejected_view().dom() =~= Set::<CommitHash>::empty());
-        assert(crate::materialization_feedback::rejection_hashes(rx.rejected@).to_set() =~= Set::empty().insert(root));
-        assert(crate::materialization_feedback::rejection_hashes(rx.rejected@).to_set().difference(left.protocol.pending_value().unwrap().next.rejected_view().dom()) =~= Set::empty().insert(root));
+        assert(crate::materialize::feedback::rejection_hashes(rx.rejected@).to_set() =~= Set::empty().insert(root));
+        assert(crate::materialize::feedback::rejection_hashes(rx.rejected@).to_set().difference(left.protocol.pending_value().unwrap().next.rejected_view().dom()) =~= Set::empty().insert(root));
         assert(replay::room(&left,&rx)); assert(replay::room(&right,&ry));
     }
     let ghost before = left; let ghost before_right = right;
@@ -159,8 +159,8 @@ pub(crate) fn nonempty_feedback_replay(supports: bool,cascade: bool) {
     proof {
         left.completion_facts(&before,&a,&x,&rx,Ok(first));
         right.completion_facts(&before_right,&b,&y,&ry,Ok(second));
-        let (n,e,c) = choose|n: crate::materialization_feedback::Pending,e: Seq<EventView<u64>>,c: Checkpoint|
-            crate::materialization_complete::round(&before.protocol.pending_value().unwrap(),&before.checkpoint,before.source,&a.history_view(),&rx,supports,&n,e,&c)
+        let (n,e,c) = choose|n: crate::materialize::feedback::Pending,e: Seq<EventView<u64>>,c: Checkpoint|
+            crate::materialize::complete::round(&before.protocol.pending_value().unwrap(),&before.checkpoint,before.source,&a.history_view(),&rx,supports,&n,e,&c)
             && match first {
                 Some(batch) => e.len() > 0 && batch.events_view() == e && left.protocol.pending_value() == Some(n),
                 None => e.len() == 0,
@@ -168,10 +168,10 @@ pub(crate) fn nonempty_feedback_replay(supports: bool,cascade: bool) {
         assert(c.rejected_view().dom() =~= Set::empty().insert(root));
         assert(c.rejected_view()[root] == cascade);
         assert(events::rejected(&c,&a.history_view(),child) == cascade);
-        reveal_with_fuel(crate::materialization_corrections::affected,3);
-        assert(crate::materialization_corrections::affected(&a.history_view(),&c,Set::empty(),seq![root,child]) =~= if cascade {seq![child]} else {Seq::empty()});
+        reveal_with_fuel(crate::materialize::corrections::affected,3);
+        assert(crate::materialize::corrections::affected(&a.history_view(),&c,Set::empty(),seq![root,child]) =~= if cascade {seq![child]} else {Seq::empty()});
         if supports || !cascade {
-            let wanted = crate::materialization_corrections::payload_hashes(e);
+            let wanted = crate::materialize::corrections::payload_hashes(e);
             wanted.unique_seq_to_set();
             assert(wanted.to_set() =~= Set::empty().insert(root).insert(child));
             assert(wanted.len() == 2);
@@ -187,15 +187,15 @@ pub(crate) fn nonempty_feedback_replay(supports: bool,cascade: bool) {
     let rx2 = Applied {rejected:vec![Rejection {hash:root,reason:String::new(),cascade},Rejection {hash:child,reason:String::new(),cascade:false}],wanted:vec![child,child]};
     let ry2 = Applied {rejected:vec![Rejection {hash:child,reason:String::new(),cascade:false},Rejection {hash:root,reason:String::new(),cascade}],wanted:vec![child]};
     proof {
-        assert(crate::materialization_feedback::rejection_hashes(rx2.rejected@) =~= seq![root,child]);
-        assert(crate::materialization_feedback::rejection_hashes(ry2.rejected@) =~= seq![child,root]);
-        crate::materialization_feedback::rejection_hashes(rx2.rejected@).to_set_ensures();
-        crate::materialization_feedback::rejection_hashes(ry2.rejected@).to_set_ensures();
-        assert(crate::materialization_feedback::rejection_hashes(rx2.rejected@).to_set() =~= Set::empty().insert(root).insert(child));
-        assert(crate::materialization_feedback::rejection_hashes(ry2.rejected@).to_set() =~= Set::empty().insert(root).insert(child));
-        assert forall|h: CommitHash| crate::materialization_feedback::cascade_for(rx2.rejected@,h) == crate::materialization_feedback::cascade_for(ry2.rejected@,h) by {};
+        assert(crate::materialize::feedback::rejection_hashes(rx2.rejected@) =~= seq![root,child]);
+        assert(crate::materialize::feedback::rejection_hashes(ry2.rejected@) =~= seq![child,root]);
+        crate::materialize::feedback::rejection_hashes(rx2.rejected@).to_set_ensures();
+        crate::materialize::feedback::rejection_hashes(ry2.rejected@).to_set_ensures();
+        assert(crate::materialize::feedback::rejection_hashes(rx2.rejected@).to_set() =~= Set::empty().insert(root).insert(child));
+        assert(crate::materialize::feedback::rejection_hashes(ry2.rejected@).to_set() =~= Set::empty().insert(root).insert(child));
+        assert forall|h: CommitHash| crate::materialize::feedback::cascade_for(rx2.rejected@,h) == crate::materialize::feedback::cascade_for(ry2.rejected@,h) by {};
         assert(rx2.wanted@.to_set() =~= ry2.wanted@.to_set());
-        assert(crate::materialization_feedback::rejection_hashes(rx2.rejected@).to_set().difference(left.protocol.pending_value().unwrap().next.rejected_view().dom()) =~= Set::empty().insert(child));
+        assert(crate::materialize::feedback::rejection_hashes(rx2.rejected@).to_set().difference(left.protocol.pending_value().unwrap().next.rejected_view().dom()) =~= Set::empty().insert(child));
         assert(Set::<CommitHash>::empty().insert(child).len() == 1);
         assert(replay::room(&left,&rx2)); assert(replay::room(&right,&ry2));
     }
@@ -203,18 +203,18 @@ pub(crate) fn nonempty_feedback_replay(supports: bool,cascade: bool) {
     let (next_x,next_y) = replay::complete_pair(&mut left,&mut right,&a,&b,bx,by,rx2,ry2);
     proof {
         left.completion_facts(&waiting,&a,&bx,&rx2,Ok(next_x));
-        let (n,e,c) = choose|n: crate::materialization_feedback::Pending,e: Seq<EventView<u64>>,c: Checkpoint|
-            crate::materialization_complete::round(&waiting.protocol.pending_value().unwrap(),&waiting.checkpoint,waiting.source,&a.history_view(),&rx2,supports,&n,e,&c)
+        let (n,e,c) = choose|n: crate::materialize::feedback::Pending,e: Seq<EventView<u64>>,c: Checkpoint|
+            crate::materialize::complete::round(&waiting.protocol.pending_value().unwrap(),&waiting.checkpoint,waiting.source,&a.history_view(),&rx2,supports,&n,e,&c)
             && match next_x {
                 Some(batch) => e.len() > 0 && batch.events_view() == e && left.protocol.pending_value() == Some(n),
                 None => e.len() == 0,
             };
         assert(c.rejected_view().dom() =~= Set::empty().insert(root).insert(child));
-        crate::materialization_corrections::affected_facts(&a.history_view(),&c,waiting.protocol.pending_value().unwrap().corrected@,waiting.protocol.pending_value().unwrap().active@);
-        assert(crate::materialization_corrections::affected(&a.history_view(),&c,waiting.protocol.pending_value().unwrap().corrected@,waiting.protocol.pending_value().unwrap().active@).to_set() =~= Set::<CommitHash>::empty());
-        let affected = crate::materialization_corrections::affected(&a.history_view(),&c,waiting.protocol.pending_value().unwrap().corrected@,waiting.protocol.pending_value().unwrap().active@);
+        crate::materialize::corrections::affected_facts(&a.history_view(),&c,waiting.protocol.pending_value().unwrap().corrected@,waiting.protocol.pending_value().unwrap().active@);
+        assert(crate::materialize::corrections::affected(&a.history_view(),&c,waiting.protocol.pending_value().unwrap().corrected@,waiting.protocol.pending_value().unwrap().active@).to_set() =~= Set::<CommitHash>::empty());
+        let affected = crate::materialize::corrections::affected(&a.history_view(),&c,waiting.protocol.pending_value().unwrap().corrected@,waiting.protocol.pending_value().unwrap().active@);
         if affected.len() > 0 { assert(affected.to_set().contains(affected[0])); }
-        let wanted = crate::materialization_corrections::payload_hashes(e);
+        let wanted = crate::materialize::corrections::payload_hashes(e);
         wanted.unique_seq_to_set();
         assert(wanted.to_set() =~= Set::empty().insert(child));
         assert(wanted.len() == 1); assert(wanted.to_set().contains(wanted[0])); assert(wanted[0] == child);
@@ -262,10 +262,10 @@ pub(crate) fn nonempty_feedback_replay(supports: bool,cascade: bool) {
 
 
 /// A concrete compatible-but-unequal pair, including a newly known permission frontier.
-pub(crate) fn unequal_growth_witness() {
+pub(crate) fn unequal_growth_witness(format: crate::meta::FormatId) {
     let root = CommitHash([1;32]); let child = CommitHash([2;32]); let author = Author([3;32]);
     assert(root.0[0] != child.0[0]); assert(root != child);
-    let mut ta = crate::topology::Topology::new(); let mut tb = crate::topology::Topology::new();
+    let mut ta = crate::history::topology::Topology::new(); let mut tb = crate::history::topology::Topology::new();
     let ar = crate::replay_examples::add(&mut ta,root,author,&vec![],10);
     let pa = vec![root]; let ghost ra = pa@.map(|i: int,h: CommitHash| ta.hashes()[h]);
     assert(ra =~= seq![ar]); proof { crate::topology_examples::singleton_parent(ar); }
@@ -275,8 +275,8 @@ pub(crate) fn unequal_growth_witness() {
     assert(rb =~= seq![br,br]); assert(crate::storage_refinement::parent_set(rb) =~= ISet::empty().insert(0int));
     let bc = crate::replay_examples::add(&mut tb,child,author,&pb,200);
     let mut ha = History::new(); let mut hb = History::new(); ha.topology = ta; hb.topology = tb;
-    let mut a = Ledger {history:ha,author,options:(),permissions:WritePermissions::default(),policy_epoch:0,queue:()};
-    let mut b = Ledger {history:hb,author,options:(),permissions:WritePermissions::new().with_unlisted(WritePermission::Unbounded),policy_epoch:8,queue:()};
+    let mut a = Ledger {history:ha,author,options:crate::admission::ReceiveOptions::new(format.copied()),permissions:WritePermissions::default(),policy_epoch:0,queue:crate::queue::Queue::new()};
+    let mut b = Ledger {history:hb,author,options:crate::admission::ReceiveOptions::new(format),permissions:WritePermissions::new().with_unlisted(WritePermission::Unbounded),policy_epoch:8,queue:crate::queue::Queue::new()};
     let base = MaterializationCursor::new();
     // Unequal growth: private children need not exist in the other ledger.
     // A bounded permission frontier becomes known only on the right, but remains
@@ -330,8 +330,8 @@ pub(crate) fn unequal_growth_witness() {
         assert(source::valid_request(&b.history,&base,&bounded,seq![child]));
         assert(captured.progress_view().unwrap().delivery_heads@ == seq![child]);
         assert(captured.progress_view().unwrap().applied == 0);
-        assert(crate::materialization_driver::binding_known(&a.history,&captured));
-        assert(crate::materialization_driver::binding_known(&b.history,&captured));
+        assert(crate::materialize::binding_known(&a.history,&captured));
+        assert(crate::materialize::binding_known(&b.history,&captured));
         assert(crate::replay_plan::resumable(&a.history,&captured) && crate::replay_plan::resumable(&b.history,&captured));
         assert(a.history.read_state().hashes.dom().len() == 3 && b.history.read_state().hashes.dom().len() == 4);
         assert(a.history.causal_from(base.delivery_view()) =~= Set::<CommitHash>::empty());

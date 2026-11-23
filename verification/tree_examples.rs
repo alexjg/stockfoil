@@ -1,8 +1,8 @@
 //! Concrete witnesses for the actual shared tree's representation and lookup.
 use vstd::prelude::*;
 use std::sync::Arc;
-use crate::tree::{Clock, ClockBuilder, Entry};
-use crate::clock::NodeIdx;
+use crate::history::tree::{Clock, ClockBuilder, Entry};
+use crate::history::clock::NodeIdx;
 
 verus! {
 

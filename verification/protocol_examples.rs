@@ -1,6 +1,6 @@
 //! Production immutable tokens and handshake, with arbitrary typed inputs.
 use vstd::prelude::*;
-use crate::{batch_protocol::{self, Batch, Event, Protocol}, history_data::PayloadId};
+use crate::{materialize::batch::{self as batch_protocol, Batch, Event, Protocol}, history::data::PayloadId};
 
 verus! {
 
