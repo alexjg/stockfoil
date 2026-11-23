@@ -1679,12 +1679,23 @@ class TrustAudit(unittest.TestCase):
             audit(self.root)
 
     def test_spec_coupled_to_internal_history_representation_is_rejected(self):
+        for rel in ['verification/spec.rs', 'verification/api_contracts.rs']:
+            path = self.root / rel
+            original = path.read_text()
+            for token in ['event_author', 'admitted_hashes', 'topology', 'admission_safe', 'driver_view', 'NodeIdx']:
+                with self.subTest(rel=rel, token=token):
+                    path.write_text(original + f'\n// coupled: {token}\n')
+                    with self.assertRaisesRegex(ValueError, 'Spec coupled to internal History representation'):
+                        audit(self.root)
+            path.write_text(original)
+
+    def test_standalone_spec_importing_implementation_module_is_rejected(self):
         path = self.root / 'verification/spec.rs'
         original = path.read_text()
-        for token in ['event_author', 'admitted_hashes', 'topology', 'admission_safe', 'NodeIdx']:
-            with self.subTest(token=token):
-                path.write_text(original + f'\n// coupled: {token}\n')
-                with self.assertRaisesRegex(ValueError, 'Spec coupled to internal History representation'):
+        for imp in ['use crate::history::History;', 'use crate::{graph, author::Author};']:
+            with self.subTest(imp=imp):
+                path.write_text(imp + '\n' + original)
+                with self.assertRaisesRegex(ValueError, 'Standalone spec imports implementation module'):
                     audit(self.root)
         path.write_text(original)
 

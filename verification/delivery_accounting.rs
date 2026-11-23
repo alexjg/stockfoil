@@ -6,11 +6,59 @@ use crate::{
     history_data::ItemId, queue::{Entry,Queue,preserves_origins,same_operation},
     received_publish::publication_receipt,
 };
-pub(crate) use crate::spec::reports_operation;
-pub(crate) use crate::spec::{parked_without_eviction, reported_eviction};
+use crate::received_publish::same_item;
 use vstd::prelude::*;
 
 verus! {
+
+pub(crate) open spec fn reports_operation(receipt: Receipt, op: Admission) -> bool {
+    let value = op.driver_view().session_view().verified_view();
+    let hashes = value.unwrap().hashes.contents();
+    &&& value is Some && same_item(receipt.id, value.unwrap().meta.id)
+    &&& receipt.members.len() == hashes.len()
+    &&& forall|i: int| #![trigger receipt.members[i]] 0 <= i < hashes.len() ==>
+        receipt.members[i].hash == hashes[i]
+}
+
+pub(crate) open spec fn parked_without_eviction(
+    before: &Queue<ItemId>,
+    after: &Queue<ItemId>,
+    op: Admission,
+) -> bool {
+    let old_entries = before.entries_view();
+    let entries = after.entries_view();
+    let age = before.next_age();
+    &&& !old_entries.contains_key(age) && entries.contains_key(age)
+    &&& same_operation(op, entries[age].op)
+    &&& entries.dom() == old_entries.dom().insert(age)
+    &&& forall|a: u64| #![trigger entries[a]] old_entries.contains_key(a) ==> entries[a] == old_entries[a]
+}
+
+pub(crate) open spec fn reported_eviction(
+    before: &Queue<ItemId>,
+    after: &Queue<ItemId>,
+    op: Admission,
+    waiting: crate::commit_hash::CommitHash,
+    evicted: ItemId,
+) -> bool {
+    &&& before.len_view() == before.capacity_view()
+    &&& op.driver_view().session_view().verified_view() is Some
+    &&& if before.capacity_view() == 0 {
+        *after == *before && same_item(
+            evicted,
+            op.driver_view().session_view().verified_view().unwrap().meta.id,
+        )
+    } else {
+        let old = before.entries_view();
+        let now = after.entries_view();
+        let dropped = crate::queue::oldest(old.dom());
+        let fresh = before.next_age();
+        &&& crate::queue::least_age(old.dom(), dropped)
+        &&& now.dom() == old.dom().remove(dropped).insert(fresh)
+        &&& same_operation(op, now[fresh].op) && now[fresh].dependency == waiting
+        &&& same_item(evicted, old[dropped].op.driver_view().session_view().metadata().unwrap().id)
+    }
+}
 
 /// Concrete history installation of a verified offer: every member hash is
 /// known and admitted, and its stored (author, ordered parents) matches the

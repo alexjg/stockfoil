@@ -12,10 +12,28 @@ use crate::{
     wire_header_encode,
 };
 use std::sync::Arc;
-pub(crate) use crate::spec_refinement::concrete_destination_ready as destination_ready;
+use crate::received_dependencies::{dependency_set, external_refs};
+use crate::received_publication::handoff_draft_headroom;
 use vstd::prelude::*;
 
 verus! {
+
+pub(crate) open spec fn destination_ready(
+    source: &History,
+    receiver: &History,
+    item: &ExportItem,
+    handles: Seq<u64>,
+) -> bool {
+    &&& receiver.draft_admission_ready() && receiver.epoch < u64::MAX
+    &&& roundtrip_placement::dependency_graphs_match(
+        source,
+        receiver,
+        dependency_set(external_refs(item.meta.members@), item.meta.id),
+    )
+    &&& roundtrip_placement::matching_existing(source, receiver, hashes(item))
+    &&& dependency_set(external_refs(item.meta.members@), item.meta.id).subset_of(receiver.admitted_hashes())
+    &&& handoff_draft_headroom(receiver, item.meta.members@) && handles.len() == item.members.len()
+}
 
 pub(crate) open spec fn offered_by(source: &History, plan: &ExportPlan, cursor: &ExportCursor, index: usize,
     item: &ExportItem, body: Seq<Seq<u8>>, limits: Limits) -> bool

@@ -8,11 +8,33 @@ use crate::{
     received_placement_refinement as place, roundtrip_file::{placement_for,receiver_ready},
     received_publication::handoff_draft_headroom,
 };
-pub(crate) use crate::spec_refinement::concrete_dependency_graphs_match as dependency_graphs_match;
-pub(crate) use crate::spec_refinement::concrete_matching_existing as matching_existing;
 use vstd::prelude::*;
 
 verus! {
+
+pub(crate) open spec fn dependency_graphs_match(
+    a: &History,
+    b: &History,
+    dependencies: Set<CommitHash>,
+) -> bool {
+    &&& a.topology.valid() && b.topology.valid()
+    &&& forall|h: CommitHash| #[trigger] dependencies.contains(h) ==> eq::common(a, b, h)
+    &&& forall|parent: CommitHash, child: CommitHash|
+        #![trigger eq::edge(a, parent, child)]
+        #![trigger eq::edge(b, parent, child)]
+        eq::common(a, b, child) && (place::below(a, dependencies, child) || place::below(b, dependencies, child))
+            ==> eq::edge(a, parent, child) == eq::edge(b, parent, child)
+}
+
+pub(crate) open spec fn matching_existing(
+    source: &History,
+    receiver: &History,
+    hashes: Seq<CommitHash>,
+) -> bool {
+    forall|i: int| #![trigger hashes[i]] 0 <= i < hashes.len() && receiver.known(hashes[i]) ==>
+        receiver.event_author(hashes[i]) == source.event_author(hashes[i])
+            && receiver.event_parents(hashes[i]) == source.event_parents(hashes[i])
+}
 
 proof fn symmetric(a:&History, b:&History, dependencies:Set<CommitHash>)
     requires dependency_graphs_match(a,b,dependencies),

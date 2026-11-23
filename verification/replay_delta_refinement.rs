@@ -3,10 +3,18 @@
 use crate::{commit_hash::CommitHash, export_cursor::{ExportCursor,item_view}, export_item::{ExportItem,reconstruction_same_shape},
     export_plan::ExportPlan, history::History, history_data::ItemId, replay_delta, replay_export,
     roundtrip_export::hashes, sync_snapshot};
-pub(crate) use crate::spec_refinement::concrete_kept_installed as kept_installed;
 use vstd::prelude::*;
 
 verus! {
+
+pub(crate) open spec fn kept_installed(
+    source: &History,
+    initial: &History,
+    plan: &ExportPlan,
+) -> bool {
+    forall|id: ItemId| #[trigger] plan.kept_ids().contains(item_view(id)) ==>
+        sync_snapshot::installed(source, initial, sync_snapshot::certificate_members(source, id))
+}
 
 #[verifier::spinoff_prover]
 proof fn actual_delta_items(source: &History, plan: &ExportPlan, items: Seq<ExportItem>)

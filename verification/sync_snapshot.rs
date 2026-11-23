@@ -11,12 +11,28 @@ use crate::{
     queue::{Entry,Queue}, roundtrip_export::hashes,
     ledger_drain::{self, DrainBudget, Drained}, ledger_staging::{StagedBind, staging_ready},
 };
-pub(crate) use crate::spec::exact_items;
-pub(crate) use crate::spec::item_dependencies;
-pub(crate) use crate::spec_refinement::concrete_certificate_members as certificate_members;
 use vstd::prelude::*;
 
 verus! {
+
+pub(crate) open spec fn item_dependencies(item: &ExportItem) -> Set<CommitHash> {
+    dependency_set(external_refs(item.meta.members@), item.meta.id)
+}
+
+pub(crate) open spec fn certificate_members(source: &History, id: ItemId) -> Set<CommitHash> {
+    source.read_state().hashes.dom().filter(|h: CommitHash|
+        source.certificate_member(id, source.read_state().hashes[h]@ as int))
+}
+
+pub(crate) open spec fn exact_items(
+    source: &History,
+    plan: &ExportPlan,
+    items: Seq<ExportItem>,
+) -> bool {
+    &&& items.len() == plan.added_ids().len()
+    &&& forall|i: int| #![trigger items[i]] 0 <= i < items.len() ==>
+        source.export_item_outcome(plan, i as usize, Ok(items[i]))
+}
 
 pub(crate) open spec fn known_and_equal(source: &History, receiver: &History, h: CommitHash) -> bool {
     source.known(h) && receiver.known(h)

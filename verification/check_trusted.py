@@ -58,15 +58,21 @@ ESCAPE = re.compile(
     r"|verifier\s*::\s*verify\s*\(\s*false\s*\)"
 )
 
-# Keep verification/spec.rs stated over AbstractHistory rather than internal
-# History representation fields, coordinate views, or internal invariants.
+# Keep verification/spec.rs completely independent of implementation modules
+# (allowing only the pinned primitive key/crypto boundaries), and keep
+# verification/api_contracts.rs free of internal representation helpers.
+SPEC_ALLOWED_CRATE_MODULES = {'author', 'blake3_boundary', 'commit_hash', 'ed25519_boundary'}
+CRATE_IMPORT = re.compile(
+    r"\bcrate\s*::\s*(?:\{([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*))"
+)
 SPEC_INTERNAL = re.compile(
     r"\b(?:event_author|event_parents|admitted_hashes|read_state|topology|"
     r"nodes_view|ids_view|owners_view|graph_view|marked|signed_drafts|"
     r"admission_safe|attested_core|inventory_boundaries_known|"
     r"inventory_keys_valid|stored_depths_valid|replay_grounded|"
     r"draft_admission_ready|received_matches|causal_from|authorized_from|"
-    r"strict_ancestor|hash_stops|NodeIdx|ChainId)\b"
+    r"strict_ancestor|hash_stops|driver_view|session_view|verified_view|"
+    r"NodeIdx|ChainId)\b"
 )
 
 
@@ -158,12 +164,21 @@ def audit(root):
             source = path.read_text()
             if relative not in manifest and ESCAPE.search(source):
                 raise ValueError(f'Unlisted trusted declaration in {relative}')
-            if relative == 'verification/spec.rs':
+            if relative in {'verification/spec.rs', 'verification/api_contracts.rs'}:
                 coupled = SPEC_INTERNAL.search(source)
                 if coupled:
                     raise ValueError(
                         f'Spec coupled to internal History representation in {relative}: {coupled.group(0)}'
                     )
+            if relative == 'verification/spec.rs':
+                for braced, single in CRATE_IMPORT.findall(source):
+                    entries = [single] if single else braced.split(',')
+                    for entry in entries:
+                        head = entry.strip().split('::', 1)[0].split(' ', 1)[0].strip()
+                        if head and head not in SPEC_ALLOWED_CRATE_MODULES:
+                            raise ValueError(
+                                f'Standalone spec imports implementation module in {relative}: {head}'
+                            )
             # The harness must not silently import proofs from unaudited files.
             if re.search(r'\binclude\s*!', source):
                 raise ValueError(f'Unaudited include in {relative}')

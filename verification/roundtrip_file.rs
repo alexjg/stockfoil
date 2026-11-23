@@ -12,10 +12,19 @@ use crate::{
     wire_header, wire_header_encode, wire_header_model, wire_primitives,
 };
 use std::sync::Arc;
-pub(crate) use crate::spec::codec_pair;
 use vstd::prelude::*;
 
 verus! {
+
+pub(crate) open spec fn codec_pair<S: Codec, R: Codec>(sender: &S, receiver: &R) -> bool {
+    &&& sender.lossless() && receiver.lossless()
+    &&& forall|original: &BundleMeta, parsed: &BundleMeta, members: Seq<Seq<u8>>, bytes: Seq<u8>|
+        #![trigger sender.encodes(original, members, bytes), wire_header::metadata_agrees(original, parsed)]
+        members.len() == original.member_count()
+            && sender.encodes(original, members, bytes)
+            && wire_header::metadata_agrees(original, parsed)
+            ==> receiver.encodes(parsed, members, bytes)
+}
 
 pub(crate) struct WireItem {
     pub(crate) bytes: Vec<u8>,

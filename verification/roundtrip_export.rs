@@ -14,10 +14,14 @@ use crate::{
     signature_rows, storage_refinement::{parent_set,stored_parent_set}, verifier_stream::Verifier,
     verifier_stream_refinement as stream, verifier_structure_refinement as structure,
 };
-pub(crate) use crate::spec::hashes;
+
 use vstd::prelude::*;
 
 verus! {
+
+pub(crate) open spec fn hashes(item: &ExportItem) -> Seq<CommitHash> {
+    item.members@.map(|_i: int, pair: (CommitHash, u64)| pair.0)
+}
 
 /// The host supplies actual source bytes, not an assumption that a
 /// decoder/verifier will accept an arbitrary supplied file.

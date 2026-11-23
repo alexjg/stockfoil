@@ -427,6 +427,8 @@ pub mod spec;
 #[cfg(stockfoil_stdlib)]
 pub mod spec_refinement;
 #[cfg(stockfoil_stdlib)]
+pub mod api_contracts;
+#[cfg(stockfoil_stdlib)]
 pub mod custom_codec_roundtrip;
 #[cfg(stockfoil_stdlib)]
 pub mod sync_snapshot;

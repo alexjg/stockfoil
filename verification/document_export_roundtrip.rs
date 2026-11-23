@@ -2,17 +2,41 @@
 //! receiver limits, canonical stored payloads and binding are still explicit.
 use crate::{
     admission_session::Receipt, bundle_meta::Limits, codec::{Concatenated,Codec,canonical_payloads},
-    document_export::selected_payloads, document_ingress::MemoryDocument,
+    document_export::{all_payloads_available, selected_payloads}, document_ingress::MemoryDocument,
     export_cursor::ExportCursor, export_item::ExportItem, export_plan::ExportPlan,
-    export_receive_roundtrip::{admit_codec_exported,admitted_as_exported}, format_id::FormatId, history::History,
+    export_receive_roundtrip::{admit_codec_exported, admitted_as_exported, destination_ready}, format_id::FormatId, history::History,
     ledger_export::{PreparedExport,reconstructed_item}, member_shape::parent_count,
-    roundtrip_export::{self,attested_plan},
+    roundtrip_export::{self, attested_plan, export_fits, hashes, source_payloads},
     roundtrip_file::{self,WireItem}, wire_header_encode, wire_primitives,
 };
-pub(crate) use crate::spec_refinement::concrete_document_round_trip_ready as document_round_trip_ready;
 use vstd::prelude::*;
 
 verus! {
+
+pub(crate) open spec fn document_round_trip_ready<S: Codec>(
+    source: &MemoryDocument<S>,
+    receiver: &History,
+    plan: &ExportPlan,
+    cursor: &ExportCursor,
+    i: usize,
+    expected: &FormatId,
+    limits: Limits,
+    handles: Seq<u64>,
+) -> bool {
+    &&& attested_plan(&source.ledger_view().history_view(), plan, cursor)
+    &&& source.ledger_view().history_view().export_item_ready(plan, i)
+    &&& source.ledger_view().receive_options_view().format.bytes_view() == expected.bytes_view()
+    &&& roundtrip_file::header_arithmetic(limits)
+    &&& forall|item: ExportItem| #[trigger] source.ledger_view().history_view().export_item_outcome(plan, i, Ok(item)) ==> {
+        let body = canonical_payloads(selected_payloads(source.payloads_view(), item.members@));
+        &&& fits_writer_counts(&item)
+        &&& all_payloads_available(source.payloads_view(), item.members@)
+        &&& source_payloads(&source.ledger_view().history_view(), hashes(&item), body)
+        &&& export_fits(&*item.meta, limits, body)
+        &&& destination_ready(&source.ledger_view().history_view(), receiver, &item, handles)
+        &&& wire_header_encode::readable(&*item.meta, expected.bytes_view(), 0, limits)
+    }
+}
 
 pub(crate) open spec fn fits_writer_counts(item: &ExportItem) -> bool {
     &&& item.meta.members.len() + item.meta.evidence.len() <= u32::MAX

@@ -3,10 +3,11 @@
 The five original milestones are complete within their stated scope. The
 checked bodies behind public Ledger admission and Document export assembly
 now verify under the documented premises. Native forwarding and error
-formatting remain pinned and tested. Review the actual top-level `requires`
-and `ensures` in [spec.rs](spec.rs): the full verifier checks that module and
-its links to the implementation. Start with [GUIDE.md](GUIDE.md) for how
-`spec.rs` maps to application guarantees, the public API, and the TCB;
+formatting remain pinned and tested. Review the standalone mathematical specification in [spec.rs](spec.rs) and the
+public Rust API refinement contracts in [api_contracts.rs](api_contracts.rs):
+the full verifier checks both modules against the implementation. Start with
+[GUIDE.md](GUIDE.md) for how they map to application guarantees, the public
+API, and the TCB;
 [PLAN.md](PLAN.md) records the scope (this is not a whole-crate proof).
 
 ## Boundaries
