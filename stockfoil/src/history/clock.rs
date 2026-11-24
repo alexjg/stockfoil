@@ -4,19 +4,21 @@
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/clock.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub use verus_proofs::{absent_is_not_zero, below, ordered};
 
 verus! {
 
 /// An opaque, history-local node position. It is deliberately not a chain ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeIdx(pub(crate) u32);
-
-#[cfg(verus_keep_ghost)]
-impl View for NodeIdx {
-    type V = u32;
-    closed spec fn view(&self) -> u32 { self.0 }
-}
 
 impl NodeIdx {
     pub(crate) fn new(index: u32) -> (out: Self)
@@ -28,21 +30,6 @@ impl NodeIdx {
         ensures out == self@,
         no_unwind
     { self.0 as usize }
-
-    pub proof fn same_index(a: Self, b: Self)
-        requires a@ == b@,
-        ensures a == b,
-    {}
-
-    pub closed spec fn spec_new(index: u32) -> Self { Self(index) }
-
-    pub proof fn spec_new_index(index: u32)
-        ensures Self::spec_new(index)@ == index,
-    {}
-}
-
-pub open spec fn below(tip: Option<NodeIdx>, p: usize) -> bool {
-    match tip { None => false, Some(tip) => p <= tip@ }
 }
 
 pub(crate) fn contains(tip: Option<NodeIdx>, p: NodeIdx) -> (out: bool)
@@ -63,12 +50,6 @@ pub(crate) fn cap(tip: NodeIdx, bound: Option<NodeIdx>) -> (out: Option<NodeIdx>
         None => None,
         Some(limit) => Some(if tip.index() <= limit.index() { tip } else { limit }),
     }
-}
-
-// A nondecreasing slice suffices for partitioning; uniqueness in graph output
-// additionally depends on each chain table being strictly increasing.
-pub open spec fn ordered(nodes: Seq<NodeIdx>) -> bool {
-    forall|i: int, j: int| 0 <= i < j < nodes.len() ==> nodes[i]@ <= nodes[j]@
 }
 
 pub(crate) fn upper_bound(nodes: &[NodeIdx], tip: NodeIdx) -> (out: usize)
@@ -117,10 +98,5 @@ pub(crate) fn difference_range(
     let end = upper_bound(nodes, after);
     (if start <= end { start } else { end }, end)
 }
-
-pub proof fn absent_is_not_zero()
-    ensures !below(None, 0), below(Some(NodeIdx::spec_new(0)), 0),
-        !below(Some(NodeIdx::spec_new(0)), 1),
-{ NodeIdx::spec_new_index(0); }
 
 } // verus!

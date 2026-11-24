@@ -6,11 +6,15 @@
 //!
 //! The header contains columnar metadata; the application body follows it.
 //! Items are delimited by their storage or transport, not by this format.
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/column_model.rs"]
 pub(crate) mod column_model;
 pub(crate) mod column_write;
 pub(crate) mod columns;
 pub(crate) mod header;
 pub(crate) mod header_encode;
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/header_model.rs"]
 pub(crate) mod header_model;
 pub(crate) mod metadata_encoding;
 pub(crate) mod permission_codec;

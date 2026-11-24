@@ -15,6 +15,7 @@ use crate::{
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use {
     crate::stage_ownership::references,
     crate::{
@@ -25,6 +26,16 @@ use {
     },
     vstd::{prelude::*, std_specs::iter::IteratorSpec},
 };
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/sign.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+use verus_proofs::sign_keeps_drain_ready;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::{draft_hashes, reported_admissions, snapshot_matches};
 
 verus! {
 
@@ -48,14 +59,6 @@ pub(crate) struct SignResult {
     pub(crate) result: Result<Signed, Error>,
     #[cfg(verus_keep_ghost)]
     pub(crate) released: Ghost<Seq<Option<u64>>>,
-}
-
-pub(crate) open spec fn draft_hashes(history: &History, indices: Seq<NodeIdx>) -> Seq<CommitHash> {
-    indices.map(|i: int, node: NodeIdx| history.topology.nodes_view()[node@ as int].hash)
-}
-
-pub(crate) open spec fn snapshot_matches(history: &History, hashes: Seq<CommitHash>) -> bool {
-    exists|indices: Seq<NodeIdx>| indices.to_set() == history.drafts@ && hashes == draft_hashes(history, indices)
 }
 
 /// Snapshot the same node-index-ordered draft set the native iterator uses.
@@ -126,17 +129,6 @@ fn signing_candidates<S: Signer>(history: &History, signer: &S) -> (out: Vec<Com
     out
 }
 
-pub(crate) open spec fn reported_admissions(history: &History, drafts: Seq<CommitHash>, count: nat) -> Seq<CommitHash>
-    recommends count <= drafts.len(), decreases count,
-{
-    if count == 0 { Seq::empty() }
-    else {
-        let before = reported_admissions(history, drafts, (count - 1) as nat);
-        let hash = drafts[count - 1];
-        if history.admitted_hashes().contains(hash) { before.push(hash) } else { before }
-    }
-}
-
 fn append_admitted(history: &History, drafts: &[CommitHash], out: &mut Vec<CommitHash>)
     ensures final(out)@ == old(out)@ + reported_admissions(history, drafts@, drafts.len() as nat),
 {
@@ -148,17 +140,6 @@ fn append_admitted(history: &History, drafts: &[CommitHash], out: &mut Vec<Commi
         if history.is_admitted(&drafts[i]) { out.push(drafts[i]); }
         i += 1;
     }
-}
-
-#[verifier::spinoff_prover]
-proof fn sign_keeps_drain_ready(queue: &Queue<ItemId>, before: &History, history: &History, hash: CommitHash,
-    author: Author, signature: Signature, out: Result<Vec<ItemId>, Error>, budget: DrainBudget)
-    requires drain_ready(queue, before, budget), history.draft_admission_ready(), history.receive_progress_from(before),
-        history.sign_outcome(before, hash, author, signature, out),
-    ensures drain_ready(queue, history, budget),
-{
-    history.sign_facts(before, hash, author, signature, out);
-    advance_parked_observations(queue.entries_view(), before, history);
 }
 
 #[verifier::spinoff_prover]

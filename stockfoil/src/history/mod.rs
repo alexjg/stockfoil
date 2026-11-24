@@ -13,8 +13,12 @@ pub(crate) mod ancestry_cache;
 pub(crate) mod ancestry_walk;
 pub(crate) mod append_plan;
 pub(crate) mod assembly;
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/attestation.rs"]
 pub(crate) mod attestation;
 pub(crate) mod candidates;
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/canonical_order.rs"]
 pub(crate) mod canonical_order;
 pub(crate) mod captured;
 pub(crate) mod certificate_recording;
@@ -59,6 +63,8 @@ pub(crate) mod schedule_queues;
 pub(crate) mod storage;
 pub(crate) mod topology;
 pub(crate) mod traversal;
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/traversal_extension.rs"]
 pub(crate) mod traversal_extension;
 pub(crate) mod traversal_init;
 pub(crate) mod traversal_step;

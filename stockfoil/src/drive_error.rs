@@ -4,8 +4,15 @@ use std::convert::Infallible;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/drive_error.rs"]
+pub(crate) mod verus_proofs;
+
 verus! {
+
 /// A failure while driving in-memory application state.
 ///
 /// Unlike [`Error`], this preserves application errors as their original types.
@@ -36,15 +43,6 @@ pub enum DriveError<M, E = Infallible> {
 }
 
 impl<M> DriveError<M> {
-    pub(crate) open spec fn lifted<E>(self) -> DriveError<M, E> {
-        match self {
-            Self::Stockfoil(error) => DriveError::Stockfoil(error),
-            Self::Apply(error) => DriveError::Apply(error),
-            Self::Checkpoint(error) => DriveError::Checkpoint(error),
-            Self::Edit(_) => arbitrary(),
-        }
-    }
-
     /// Lift an update/signing failure into an operation that can also edit.
     pub(crate) fn with_edit_error<E>(self) -> (out: DriveError<M, E>)
         requires !(self is Edit),
@@ -64,13 +62,6 @@ impl<M, E> From<Error> for DriveError<M, E> {
         Self::Stockfoil(error)
     }
 }
-
-#[cfg(verus_keep_ghost)]
-impl<M,E> vstd::std_specs::convert::FromSpecImpl<Error> for DriveError<M,E> {
-    open spec fn obeys_from_spec() -> bool { true }
-    open spec fn from_spec(error:Error) -> Self { Self::Stockfoil(error) }
-}
-
 
 } // verus!
 

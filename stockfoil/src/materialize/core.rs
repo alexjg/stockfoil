@@ -15,7 +15,15 @@ use crate::{
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/core.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::{binding_known, binding_references, heads_known};
 
 verus! {
 
@@ -52,22 +60,6 @@ pub struct Materialization {
     pub(crate) last: Counts,
 }
 
-pub(crate) open spec fn heads_known(history: &History, heads: Seq<CommitHash>) -> bool {
-    forall|i: int| 0 <= i < heads.len() ==> history.known(heads[i])
-}
-pub(crate) open spec fn binding_references(checkpoint: &Checkpoint) -> Set<CommitHash> {
-    checkpoint.cursor_view().delivery_view().to_set()
-        .union(checkpoint.cursor_view().target_view().heads_view().to_set())
-        .union(match checkpoint.follow_view() { Follow::Pinned(heads) => heads@.to_set(), _ => Set::empty() })
-        .union(checkpoint.rejected_view().dom())
-}
-pub(crate) open spec fn binding_known(history: &History, checkpoint: &Checkpoint) -> bool {
-    heads_known(history, checkpoint.cursor_view().delivery_view())
-        && heads_known(history, checkpoint.cursor_view().target_view().heads_view())
-        && (match checkpoint.follow_view() { Follow::Pinned(heads) => heads_known(history, heads@), _ => true })
-        && (forall|h: CommitHash| checkpoint.rejected_view().contains_key(h) ==> history.known(h))
-}
-
 /// Partial-progress heads/counts are validated later by Source::new, not by binding.
 fn validate_binding(history: &History, checkpoint: &Checkpoint, permissions: &WritePermissions) -> (out: Result<(), Error>)
     ensures match out {
@@ -100,60 +92,6 @@ fn validate_binding(history: &History, checkpoint: &Checkpoint, permissions: &Wr
 }
 
 impl Materialization {
-    pub closed spec fn poisoned_view(&self) -> bool { self.poisoned }
-    pub closed spec fn owner_view(&self) -> Option<u64> { self.owner }
-    /// Inductive source/owner/pending relationship established by constructors
-    /// and preserved by every public driver mutation on normal return.
-    pub closed spec fn source_consistent(&self) -> bool {
-        (self.source is Some ==> self.source.unwrap().ready()
-            && self.owner == Some(self.source.unwrap().history_id()))
-        && (self.protocol.pending_value() is Some ==> self.source is Some)
-    }
-    pub(crate) proof fn source_consistency_definition()
-        ensures forall|driver:Self| #[trigger] driver.poisoned_view() == driver.poisoned,
-            forall|driver:Self| #[trigger] driver.owner_view() == driver.owner,
-            forall|driver:Self| #[trigger] driver.source_consistent() == (
-            (driver.source is Some ==> driver.source.unwrap().ready()
-                && driver.owner == Some(driver.source.unwrap().history_id()))
-            && (driver.protocol.pending_value() is Some ==> driver.source is Some)),
-    {}
-    pub closed spec fn checkpoint_view(&self) -> Checkpoint { self.checkpoint }
-    pub closed spec fn dirty_view(&self) -> bool { self.dirty }
-    pub closed spec fn supports_visibility(&self) -> bool { self.supports_visibility_changes }
-    pub closed spec fn fresh(&self) -> bool {
-        self.source is None && self.protocol.pending_value() is None && self.protocol.sequence() == 0
-            && self.owner is None && !self.dirty && !self.poisoned
-            && self.last.delivered == 0 && self.last.activated == 0 && self.last.retracted == 0
-            && self.last.rejected == 0 && !self.last.rebuilt
-    }
-    pub closed spec fn same_control(&self, before: &Self) -> bool {
-        self.source == before.source && self.protocol == before.protocol && self.owner == before.owner
-            && self.dirty == before.dirty && self.poisoned == before.poisoned && self.last == before.last
-            && self.supports_visibility_changes == before.supports_visibility_changes
-    }
-    pub(crate) proof fn representation(&self)
-        ensures self.checkpoint_view() == self.checkpoint, self.dirty_view() == self.dirty,
-            self.supports_visibility() == self.supports_visibility_changes,
-    {}
-    pub(crate) proof fn control_facts(&self, before: &Self)
-        requires self.same_control(before),
-        ensures self.source == before.source, self.protocol == before.protocol, self.owner == before.owner,
-            self.dirty == before.dirty, self.poisoned == before.poisoned, self.last == before.last,
-            self.supports_visibility_changes == before.supports_visibility_changes,
-    {}
-    pub(crate) proof fn initial_facts(&self)
-        requires self.fresh(),
-        ensures self.source is None, self.protocol.pending_value() is None, self.protocol.sequence() == 0,
-            self.owner is None, !self.dirty, !self.poisoned,
-            self.last.delivered == 0, self.last.activated == 0, self.last.retracted == 0,
-            self.last.rejected == 0, !self.last.rebuilt,
-    {}
-    pub(crate) open spec fn same_except_owner(&self, before: &Self) -> bool {
-        self.checkpoint == before.checkpoint && self.source == before.source && self.protocol == before.protocol
-            && self.dirty == before.dirty && self.poisoned == before.poisoned && self.last == before.last
-            && self.supports_visibility_changes == before.supports_visibility_changes
-    }
-
     pub fn new(follow: Follow, supports_visibility_changes: bool) -> (out: Self)
         ensures out.counters_consistent(), out.checkpoint_consistent(), out.source_consistent(), out.fresh(), out.supports_visibility() == supports_visibility_changes,
             out.checkpoint_view().follow_view() == follow, out.checkpoint_view().progress_view() is None,
@@ -170,8 +108,11 @@ impl Materialization {
         Self { checkpoint, supports_visibility_changes, source: None, protocol: Protocol::new(),
             owner: None, dirty: false, poisoned: false, last: Counts::default() }
     }
+
     pub fn checkpoint(&self) -> (out: &Checkpoint) ensures *out == self.checkpoint_view(), { &self.checkpoint }
+
     pub fn follow(&self) -> (out: &Follow) ensures *out == self.checkpoint_view().follow_view(), { self.checkpoint.follow() }
+
     /// An interrupted traversal is finished before following the new rule.
     pub fn set_follow(&mut self, follow: Follow)
         ensures old(self).counters_consistent() ==> final(self).counters_consistent(),
@@ -182,10 +123,12 @@ impl Materialization {
             final(self).checkpoint_view().rejected_view() == old(self).checkpoint_view().rejected_view(),
             final(self).checkpoint_view().progress_view() == old(self).checkpoint_view().progress_view(),
     { proof { Materialization::counter_consistency_definition(); Materialization::checkpoint_consistency_definition(); Materialization::source_consistency_definition(); self.checkpoint.representation(); } self.checkpoint.follow = follow; proof { self.checkpoint.representation(); } }
+
     /// Last completed view; partial states must not be labelled as that target.
     pub fn heads(&self) -> (out: &[CommitHash])
         ensures out@ == self.checkpoint_view().cursor_view().target_view().heads_view(),
     { self.checkpoint.heads() }
+
     pub fn is_dirty(&self) -> (out: bool) ensures out == self.dirty_view(), { self.dirty }
 
     pub(crate) fn check_history(&mut self, history: &History, permissions: &WritePermissions) -> (out: Result<(), Error>)
@@ -213,6 +156,7 @@ impl Materialization {
         }
         Ok(())
     }
+
     // ---- planning, completion, and in-memory driving ----
 
     pub fn is_current(&self, ledger: &Ledger) -> (out: bool)
@@ -292,7 +236,6 @@ impl Materialization {
             final(self).change_outcome(old(self), final(document), old(document), *old(state), *final(state), edit, out),
             (out matches Ok(Some(_))) ==> final(self).current(&final(document).ledger_view()) && final(self).dirty_view(),
     { self.change_checked(document, state, edit) }
-
 }
 
 } // verus!

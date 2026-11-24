@@ -4,7 +4,12 @@ use std::collections::HashMap;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::{prelude::*, std_specs::iter::IteratorSpec};
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/write_permissions.rs"]
+pub(crate) mod verus_proofs;
 
 verus! {
 
@@ -43,25 +48,6 @@ impl Default for WritePermissions {
 }
 
 impl WritePermissions {
-    pub proof fn same_comparison(&self, a: &Self, b: &Self)
-        requires a.same(b),
-        ensures self.same(a) == self.same(b),
-    {
-        assert forall|key: Author| self.authors().contains_key(key) && a.authors().contains_key(key)
-            implies self.authors()[key].same(&a.authors()[key]) == self.authors()[key].same(&b.authors()[key]) by {}
-    }
-
-    pub open spec fn same(&self, other: &Self) -> bool {
-        self.authors().dom() == other.authors().dom() && self.fallback().same(&other.fallback())
-            && forall|a: Author| self.authors().contains_key(a) ==> self.authors()[a].same(&other.authors()[a])
-    }
-
-    pub closed spec fn authors(&self) -> Map<Author, WritePermission> { self.authors@ }
-    pub closed spec fn fallback(&self) -> WritePermission { self.unlisted }
-    pub open spec fn rule(&self, author: Author) -> WritePermission {
-        if self.authors().contains_key(author) { self.authors()[author] } else { self.fallback() }
-    }
-
     /// No listed authors; unlisted authors are denied.
     pub fn new() -> (out: Self)
         ensures out.authors() == Map::<Author, WritePermission>::empty(), out.fallback() is Denied,
@@ -164,11 +150,6 @@ impl WritePermissions {
     }
 }
 
-#[cfg(verus_keep_ghost)]
-impl vstd::std_specs::cmp::PartialEqSpecImpl for WritePermissions {
-    open spec fn obeys_eq_spec() -> bool { true }
-    open spec fn eq_spec(&self, other: &Self) -> bool { self.same(other) }
-}
 impl Eq for WritePermissions {}
 
 impl PartialEq for WritePermissions {

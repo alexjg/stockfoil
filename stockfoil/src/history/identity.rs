@@ -3,6 +3,7 @@ use crate::trusted::stdlib::{self, RelaxedAtomic};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::{
     atomic::PermissionU64,
     invariant::{AtomicInvariant, InvariantPredicate, open_atomic_invariant},
@@ -16,19 +17,14 @@ use vstd::{
 #[cfg(not(verus_keep_ghost))]
 use crate::trusted::stdlib::open_atomic_invariant;
 
-verus! {
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/identity.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::AllocationInvariant;
 
-#[cfg(verus_keep_ghost)]
-pub(crate) struct AllocationInvariant;
-#[cfg(verus_keep_ghost)]
-impl InvariantPredicate<(int, Loc, u64), (PermissionU64, GhostMapAuth<u64, Loc>)> for AllocationInvariant {
-    open spec fn inv(key: (int, Loc, u64), state: (PermissionU64, GhostMapAuth<u64, Loc>)) -> bool {
-        &&& state.0.id() == key.0
-        &&& state.1.id() == key.1
-        &&& state.0.value() >= key.2
-        &&& forall|id: u64| state.1@.contains_key(id) ==> id < state.0.value()
-    }
-}
+verus! {
 
 #[cfg_attr(not(verus_keep_ghost), derive(Debug))]
 pub(crate) struct Allocator {
@@ -43,14 +39,6 @@ pub(crate) exec static ALLOCATOR: Allocator
 { Allocator::new(1) }
 
 impl Allocator {
-    #[verifier::type_invariant]
-    spec fn invariant(self) -> bool { self.valid() }
-    pub(crate) closed spec fn valid(&self) -> bool {
-        self.invariant@.constant().0 == self.counter.id()
-    }
-    pub(crate) closed spec fn initial(&self) -> u64 { self.invariant@.constant().2 }
-    pub(crate) closed spec fn registry(&self) -> Loc { self.invariant@.constant().1 }
-
     pub(crate) const fn new(start: u64) -> (out: Self)
         ensures out.valid(), out.initial() == start,
     {
@@ -114,14 +102,6 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
-    #[verifier::type_invariant]
-    spec fn invariant(self) -> bool {
-        self.binding@.key() == self.value
-            && self.binding@.id() == stdlib::global_allocator_ref().registry()
-    }
-    pub closed spec fn lineage(&self) -> Loc { self.binding@.value() }
-    pub closed spec fn raw(&self) -> u64 { self.value }
-
     pub(crate) fn new(#[cfg(verus_keep_ghost)] Ghost(lineage): Ghost<Loc>) -> (out: Self)
         ensures out.lineage() == lineage,
     {
@@ -134,14 +114,6 @@ impl Identity {
     }
 
     pub(crate) fn value(&self) -> (out: u64) ensures out == self.raw(), { self.value }
-
-    pub(crate) proof fn agreement(tracked &self, tracked other: &Self)
-        ensures self.raw() == other.raw() ==> self.lineage() == other.lineage(),
-    {
-        use_type_invariant(self); use_type_invariant(other);
-        let tracked mut copy = self.binding.borrow().duplicate();
-        copy.intersection_agrees(other.binding.borrow());
-    }
 
     pub(crate) fn same(&self, other: &Self) -> (out: bool)
         ensures out == (self.raw() == other.raw()), out ==> self.lineage() == other.lineage(),

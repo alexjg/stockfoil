@@ -9,19 +9,28 @@ use crate::{
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::{
     prelude::*,
     resource::{Loc, map::GhostSubmap},
 };
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/io.rs"]
+pub(crate) mod verus_proofs;
+
 verus! {
+
 /// Matches a reply to the request it answers.
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)]
 pub struct Ticket(u64);
+
 impl Ticket {
-    pub closed spec fn raw(&self) -> u64 {self.0}
     pub fn get(self) -> (out: u64) ensures out == self.raw(), {self.0}
+
     pub fn from_raw(raw: u64) -> (out: Self) ensures out.raw() == raw, {Self(raw)}
 }
+
 /// The host's answer to an outstanding receive request.
 #[derive(Debug,Clone,Copy)]
 pub enum Reply<'a> {
@@ -30,21 +39,27 @@ pub enum Reply<'a> {
     Bound(&'a [PayloadId]),
     Failed(&'a str),
 }
+
 /// A reply that was not accepted.
 #[derive(Debug)]
 #[cfg_attr(not(verus_keep_ghost),derive(Clone,PartialEq,Eq))]
 pub enum ReplyError {Stale,WrongKind,Invalid(Error)}
+
 /// Exact progress counters, including after terminal failure.
 #[derive(Debug,Clone,Copy,Default,PartialEq,Eq)]
 pub struct Counts {
     pub bytes_read: u64,pub encoded_bytes_decoded: u64,pub canonical_bytes: u64,pub requests: u64,
 }
+
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub(crate) enum Kind {Read,Decode,Bind}
+
 #[derive(Debug,Clone,Copy)]
 pub(crate) struct Outstanding {pub ticket: u64,pub kind: Kind,pub max: usize,pub eof: bool}
+
 #[derive(Debug,Clone,Copy)]
 enum Mode {Header,Body,Failed}
+
 pub(crate) struct AdmissionIo {
     mode: Mode,
     offset: u64,
@@ -57,53 +72,8 @@ pub(crate) struct AdmissionIo {
     #[cfg(verus_keep_ghost)] header_bytes: Ghost<nat>,
     #[cfg(verus_keep_ghost)] issued: Tracked<GhostSubmap<u64,()>>,
 }
+
 impl AdmissionIo {
-    pub(crate) closed spec fn position(&self) -> u64 {self.offset}
-    pub(crate) closed spec fn ended(&self) -> bool {self.eof}
-    pub(crate) closed spec fn pending(&self) -> Option<Outstanding> {self.outstanding}
-    pub(crate) closed spec fn counters(&self) -> Counts {self.counts}
-    pub(crate) closed spec fn header_view(&self) -> Seq<u8> {self.header@}
-    pub(crate) closed spec fn remaining(&self) -> Seq<u8> {self.input@.subrange(self.start as int,self.input.len() as int)}
-    pub(crate) closed spec fn failed(&self) -> bool {self.mode is Failed}
-    pub(crate) closed spec fn header_mode(&self) -> bool {self.mode is Header}
-    pub(crate) closed spec fn base_valid(&self) -> bool {
-        self.start <= self.input.len() && self.offset == self.counts.bytes_read
-            && self.counts.encoded_bytes_decoded+self.remaining().len() <= self.offset
-    }
-    pub(crate) closed spec fn body_mode(&self) -> bool {self.mode is Body}
-    pub(crate) closed spec fn valid(&self) -> bool {
-        &&& self.start <= self.input.len()
-        &&& self.offset == self.counts.bytes_read
-        &&& self.counts.encoded_bytes_decoded+self.remaining().len() <= self.offset
-        &&& match self.outstanding {Some(request) => request.kind is Decode ==> request.eof == self.eof && self.body_mode(),None => true}
-        &&& match self.mode {
-            Mode::Header => self.header.len() == self.offset && self.input.len() == 0 && self.start == 0 && self.counts.encoded_bytes_decoded == 0,
-            Mode::Body => self.header.len() == 0 && self.counts.encoded_bytes_decoded+self.remaining().len()+self.header_bytes@ == self.offset,
-            Mode::Failed => self.outstanding is None,
-        }
-    }
-    pub(crate) closed spec fn issued_tickets(&self) -> Set<u64> {self.issued@@.dom()}
-    pub(crate) closed spec fn history_id(&self) -> Loc {self.issued@.id()}
-    pub(crate) closed spec fn ticketed(&self) -> bool {
-        self.history_id() == crate::admission::ticket_allocator::registry_id() && self.issued_tickets().len() == self.counters().requests
-            && (forall|ticket: u64| self.issued_tickets().contains(ticket) ==> 1 <= ticket < u64::MAX)
-            && match self.pending() {Some(request) => self.issued_tickets().contains(request.ticket),None => true}
-    }
-    pub(crate) proof fn ticket_facts(&self)
-        requires self.ticketed(),
-        ensures self.issued_tickets().len() == self.counters().requests,
-            forall|id: u64| self.issued_tickets().contains(id) ==> 1 <= id < u64::MAX,
-            self.pending() is Some ==> self.issued_tickets().contains(self.pending().unwrap().ticket),
-    {}
-    pub(crate) proof fn facts(&self)
-        requires self.valid(),
-        ensures self.base_valid(),self.header_mode() || self.body_mode() || self.failed(),
-            self.header_mode() ==> !self.body_mode() && !self.failed(),self.body_mode() ==> !self.header_mode() && !self.failed(),self.failed() ==> !self.header_mode() && !self.body_mode(),
-            self.position() == self.counters().bytes_read,
-            self.counters().encoded_bytes_decoded+self.remaining().len() <= self.position(),
-            self.failed() ==> self.pending() is None,
-            self.header_mode() ==> self.header_view().len() == self.position(),
-    {}
     pub(crate) fn new() -> (out: Self)
         ensures out.valid(),out.ticketed(),out.issued_tickets().is_empty(),out.header_mode(),!out.failed(),out.position() == 0,!out.ended(),out.pending() is None,out.header_view().len() == 0,out.remaining().len() == 0,
             out.counters() == (Counts {bytes_read:0,encoded_bytes_decoded:0,canonical_bytes:0,requests:0}),
@@ -113,24 +83,33 @@ impl AdmissionIo {
         Self {mode:Mode::Header,offset:0,eof:false,header:Vec::new(),input:Vec::new(),start:0,outstanding:None,
             counts:Counts {bytes_read:0,encoded_bytes_decoded:0,canonical_bytes:0,requests:0},#[cfg(verus_keep_ghost)] header_bytes:Ghost(0nat),#[cfg(verus_keep_ghost)] issued:Tracked(issued)}
     }
+
     pub(crate) fn counts(&self) -> (out: Counts) ensures out == self.counters(), {self.counts}
+
     pub(crate) fn offset(&self) -> (out: u64) ensures out == self.position(), {self.offset}
+
     pub(crate) fn eof(&self) -> (out: bool) ensures out == self.ended(), {self.eof}
+
     pub(crate) fn outstanding(&self) -> (out: Option<Outstanding>) ensures out == self.pending(), {self.outstanding}
+
     pub(crate) fn header(&self) -> (out: &[u8]) ensures out@ == self.header_view(), {&self.header}
+
     pub(crate) fn input(&self) -> (out: &[u8])
         requires self.valid(),
         ensures out@ == self.remaining(),
     {&self.input[self.start..]}
+
     pub(crate) fn remaining_len(&self) -> (out: usize)
         requires self.valid(),ensures out == self.remaining().len(),
     {self.input.len()-self.start}
+
     pub(crate) fn canonical_count(&mut self,value: u64)
         requires old(self).valid(),
         ensures final(self).issued_tickets() == old(self).issued_tickets(),final(self).history_id() == old(self).history_id(),
             old(self).ticketed() ==> final(self).ticketed(),final(self).valid(),final(self).counters().canonical_bytes == value,
             final(self).position() == old(self).position(),final(self).remaining() == old(self).remaining(),final(self).pending() == old(self).pending(),
     {self.counts.canonical_bytes=value;}
+
     pub(crate) fn fail(&mut self)
         requires old(self).base_valid(),
         ensures final(self).issued_tickets() == old(self).issued_tickets(),final(self).history_id() == old(self).history_id(),
@@ -138,6 +117,7 @@ impl AdmissionIo {
             final(self).counters() == old(self).counters(),final(self).position() == old(self).position(),final(self).ended() == old(self).ended(),
             final(self).remaining() == old(self).remaining(),final(self).header_view() == old(self).header_view(),
     {self.outstanding=None;self.mode=Mode::Failed;}
+
     /// The allocator supplies a numeric ticket, not a trusted verified flag.
     /// Global uniqueness and request-counter headroom remain explicit here.
     pub(crate) fn issue(&mut self,ticket: u64,kind: Kind,max: usize,eof: bool) -> (out: Outstanding)
@@ -150,9 +130,7 @@ impl AdmissionIo {
     {
         self.counts.requests+=1;let request=Outstanding {ticket,kind,max,eof};self.outstanding=Some(request);request
     }
-    pub(crate) open spec fn matches_kind(kind: Kind,reply: Reply) -> bool {
-        match reply {Reply::Read {..} => kind is Read,Reply::Decoded {..} => kind is Decode,Reply::Bound(_) => kind is Bind,Reply::Failed(_) => true}
-    }
+
     /// Exact real reply prelude: stale/wrong-kind is read-only; a match clears
     /// precisely the current request and returns its original limits/EOF.
     pub(crate) fn accept_ticket(&mut self,ticket: Ticket,reply: Reply) -> (out: Result<Outstanding,ReplyError>)
@@ -179,26 +157,7 @@ impl AdmissionIo {
         if !matching {return Err(ReplyError::WrongKind);}
         self.outstanding=None;Ok(request)
     }
-    pub(crate) open spec fn read_allowed(&self,request: Outstanding,bytes: Seq<u8>,eof: bool,limits: Limits,read_size: usize,finished: bool) -> bool {
-        &&& bytes.len() <= request.max && (bytes.len() > 0 || eof) && (!self.ended() || bytes.len() == 0)
-        &&& self.position()+bytes.len() <= u64::MAX && self.position()+bytes.len() <= limits.max_item_bytes
-        &&& if self.header_mode() {
-            self.header_view().len()+bytes.len() <= crate::meta::saturated(crate::meta::saturated(limits.max_header_bytes as nat+read_size as nat)+16)
-        } else {!(finished && bytes.len() > 0)}
-    }
-    pub(crate) closed spec fn read_prefix_error(&self,request: Outstanding,bytes: Seq<u8>,eof: bool,limits: Limits) -> Option<Error> {
-        if bytes.len() > request.max {Some(Error::Protocol("read longer than requested"))}
-        else if bytes.len() == 0 && !eof {Some(Error::Protocol("empty read without EOF"))}
-        else if self.eof && bytes.len() > 0 {Some(Error::Protocol("bytes after EOF"))}
-        else if self.offset+bytes.len() > u64::MAX || self.offset+bytes.len() > limits.max_item_bytes {Some(Error::Limit("item bytes"))}
-        else {None}
-    }
-    pub(crate) closed spec fn read_fits(&self,bytes: Seq<u8>,limits: Limits,read_size: usize,finished: bool) -> bool {
-        if self.header_mode() {
-            let cap=crate::meta::saturated(crate::meta::saturated(limits.max_header_bytes as nat+read_size as nat)+16);
-            self.header_view().len()+bytes.len() <= cap
-        } else {!(finished && bytes.len() > 0)}
-    }
+
     /// Read guards and original partial-failure accounting order. Invalid reads
     /// mark this ledger terminal; outer Admission retains the original Error.
     pub(crate) fn read(&mut self,request: Outstanding,bytes: &[u8],eof: bool,limits: &Limits,read_size: usize,finished: bool) -> (out: Result<(),Error>)
@@ -246,6 +205,7 @@ impl AdmissionIo {
         }
         Ok(())
     }
+
     /// Actual Header-stage decision: preserve parser diagnostics before EOF,
     /// and wait for the entire measured header without mistaking body bytes for it.
     pub(crate) fn header_ready(&self,limits: &Limits) -> (out: Result<Option<usize>,Error>)
@@ -270,6 +230,7 @@ impl AdmissionIo {
         }
         Ok(Some(length))
     }
+
     /// Parsed length is not assumed trustworthy: only bounded splitting and
     /// exact prefix/suffix accounting are established, not header interpretation.
     pub(crate) fn open_body(&mut self,length: usize) -> (out: Vec<u8>)
@@ -285,6 +246,7 @@ impl AdmissionIo {
         self.mode=Mode::Body;proof {self.header_bytes=Ghost(length as nat);}
         header
     }
+
     pub(crate) fn consume(&mut self,consumed: usize)
         requires old(self).valid(),old(self).body_mode(),old(self).pending() is None,consumed <= old(self).remaining().len(),
         ensures final(self).issued_tickets() == old(self).issued_tickets(),final(self).history_id() == old(self).history_id(),
@@ -296,6 +258,7 @@ impl AdmissionIo {
     {
         self.start+=consumed;self.counts.encoded_bytes_decoded+=consumed as u64;
     }
+
     pub(crate) fn compact(&mut self)
         requires old(self).valid(),old(self).body_mode(),old(self).pending() is None,
         ensures final(self).issued_tickets() == old(self).issued_tickets(),final(self).history_id() == old(self).history_id(),
@@ -315,35 +278,14 @@ impl AdmissionIo {
         self.input.truncate(len);self.start=0;
         assert(self.input@ =~= before.subrange(start as int,before.len() as int));
     }
+
     pub(crate) fn clear_input(&mut self)
         requires old(self).valid(),old(self).body_mode(),old(self).pending() is None,old(self).remaining().len() == 0,
         ensures final(self).issued_tickets() == old(self).issued_tickets(),final(self).history_id() == old(self).history_id(),
             old(self).ticketed() ==> final(self).ticketed(),final(self).pending() == old(self).pending(),final(self).valid(),final(self).body_mode(),final(self).remaining().len() == 0,
             final(self).counters() == old(self).counters(),final(self).position() == old(self).position(),final(self).ended() == old(self).ended(),
     {self.input=Vec::new();self.start=0;}
-    pub(crate) closed spec fn body_valid(&self,body: &AdmissionBody) -> bool {
-        self.valid() && body.coherent() && self.counters().canonical_bytes == body.count() &&
-            if self.failed() {body.is_failed()} else {
-                self.body_mode() && !body.is_failed() &&
-                (body.verifying() || body.complete() ==> self.remaining().len() == 0 && self.ended() && self.pending() is None)
-            }
-    }
-    pub(crate) proof fn body_facts(&self,body: &AdmissionBody)
-        requires self.body_valid(body),
-        ensures self.valid(),body.coherent(),self.counters().canonical_bytes == body.count(),self.failed() == body.is_failed(),
-            !self.failed() ==> self.body_mode(),
-            !self.failed() && (body.verifying() || body.complete()) ==> self.remaining().len() == 0 && self.ended() && self.pending() is None,
-    {}
-    pub(crate) proof fn active_pair(&self,body: &AdmissionBody)
-        requires self.valid(),!self.failed(),self.body_mode(),body.coherent(),body.body_active(),self.counters().canonical_bytes == body.count(),
-        ensures self.body_valid(body),
-    {body.protocol_facts();}
-    pub(crate) proof fn pair_frame(before: &Self,after: &Self,body: &AdmissionBody)
-        requires before.body_valid(body),!before.failed(),after.valid(),!after.failed(),after.body_mode(),after.pending() is None,
-            after.ended() == before.ended(),after.remaining() == before.remaining(),
-            after.counters().canonical_bytes == before.counters().canonical_bytes,
-        ensures after.body_valid(body),
-    {}
+
     pub(crate) fn fail_body(&mut self,body: &mut AdmissionBody,error: Error)
         requires old(self).valid(),old(body).coherent(),old(self).counters().canonical_bytes == old(body).count(),
         ensures final(self).issued_tickets() == old(self).issued_tickets(),final(self).history_id() == old(self).history_id(),
@@ -352,6 +294,7 @@ impl AdmissionIo {
     {
         self.fail();body.abort(error);
     }
+
     pub(crate) fn new_body(&self,meta: std::sync::Arc<BundleMeta>,limits: &Limits) -> (out: Result<AdmissionBody,Error>)
         requires self.valid(),self.body_mode(),self.pending() is None,self.counters().canonical_bytes == 0,
         ensures match out {Ok(body) => self.body_valid(&body) && body.ready() && body.body_active()
@@ -361,6 +304,7 @@ impl AdmissionIo {
         proof {body.protocol_facts();}
         Ok(body)
     }
+
     /// Decode receives exactly this ledger's unconsumed slice and the matched
     /// request's original capacity/EOF; only accepted replies advance input.
     pub(crate) fn decoded_reply(&mut self,body: &mut AdmissionBody,request: Outstanding,consumed: usize,output: &[u8],status: DecodeStatus)
@@ -392,6 +336,7 @@ impl AdmissionIo {
             Err(error) => {self.fail();assert(self.body_valid(body));Err(error)},
         }
     }
+
     /// The actual paired body/verify processing derives its input remainder and
     /// EOF from this checked ledger, not independently supplied driver flags.
     pub(crate) fn body_step(&mut self,body: &mut AdmissionBody,budget: usize) -> (out: Result<BodyProgress,Error>)
@@ -428,6 +373,7 @@ impl AdmissionIo {
             Ok(progress) => {proof {body.protocol_facts();}assert(self.body_valid(body));Ok(progress)},
         }
     }
+
     pub(crate) fn body_request(&mut self,body: &mut AdmissionBody) -> (out: Result<BodyRequest,Error>)
         requires old(self).body_valid(old(body)),!old(self).failed(),old(self).pending() is None,old(body).body_active(),
         ensures final(self).issued_tickets() == old(self).issued_tickets(),final(self).history_id() == old(self).history_id(),
@@ -446,6 +392,7 @@ impl AdmissionIo {
             Err(error) => {self.fail();Err(error)},
         }
     }
+
     /// Actual native issuance uses the checked global counter and archives the
     /// exclusive receipt. Numeric issue remains a lower-level test/component API.
     pub(crate) fn issue_global(&mut self,kind: Kind,max: usize,eof: bool) -> (out: Option<Outstanding>)
@@ -478,23 +425,8 @@ impl AdmissionIo {
             },
         }
     }
-    pub(crate) proof fn disjoint_issued(tracked &mut self,tracked other: &Self)
-        requires old(self).ticketed(),other.ticketed(),
-        ensures final(self).issued_tickets().disjoint(other.issued_tickets()),final(self).ticketed(),
-            final(self).pending() == old(self).pending(),final(self).counters() == old(self).counters(),
-            old(self).valid() ==> final(self).valid(),
-            final(self).issued_tickets() == old(self).issued_tickets(),
-    {
-        self.issued.borrow_mut().disjoint(other.issued.borrow());
-    }
-    pub(crate) proof fn different_pending(tracked &mut self,tracked other: &Self)
-        requires old(self).ticketed(),other.ticketed(),old(self).pending() is Some,other.pending() is Some,
-        ensures final(self).pending() == old(self).pending(),final(self).ticketed(),
-            final(self).pending().unwrap().ticket != other.pending().unwrap().ticket,
-    {
-        self.disjoint_issued(other);
-    }
 }
+
 } // verus!
 
 #[cfg(test)]

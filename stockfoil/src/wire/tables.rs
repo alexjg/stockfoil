@@ -11,6 +11,7 @@ use std::collections::HashMap;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use {
     crate::{
         history::received_dependencies::{external_prefix, external_refs, row_external},
@@ -19,33 +20,20 @@ use {
     vstd::{prelude::*, std_specs::iter::IteratorSpec},
 };
 
-verus! {
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/tables.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::{author_keys, dictionaries_match, slots_agree};
 
-pub(crate) open spec fn author_keys(meta: &BundleMeta) -> Set<CommitHash> {
-    meta.members@.map(|_i:int,m: MemberShape| CommitHash(m.author.0)).to_set().union(
-        meta.evidence@.map(|_i:int,e: crate::admission::signature_rows::Evidence| CommitHash(e.author.0)).to_set())
-}
+verus! {
 
 pub(crate) struct Dictionaries {
     pub(crate) authors: Vec<CommitHash>,
     pub(crate) external: Vec<CommitHash>,
     pub(crate) author_slots: HashMap<CommitHash,usize>,
     pub(crate) external_slots: HashMap<CommitHash,usize>,
-}
-
-pub(crate) open spec fn slots_agree(table: Seq<CommitHash>, slots: Map<CommitHash,usize>) -> bool {
-    &&& slots.dom() == table.to_set()
-    &&& forall|i:int| #![trigger slots[table[i]]] 0 <= i < table.len() ==> slots[table[i]] == i
-}
-
-pub(crate) open spec fn dictionaries_match(meta: &BundleMeta, tables: &Dictionaries) -> bool {
-    &&& tables.authors@.to_set() == author_keys(meta)
-    &&& tables.external@.to_set() == external_refs(meta.members@)
-    &&& hashes_sorted(tables.authors@) && hashes_sorted(tables.external@)
-    &&& slots_agree(tables.authors@, tables.author_slots@)
-    &&& slots_agree(tables.external@, tables.external_slots@)
-    &&& tables.authors.len() <= meta.members.len() + meta.evidence.len()
-    &&& tables.external.len() <= crate::meta::parent_count(meta.members@,meta.members.len() as nat)
 }
 
 #[verifier::spinoff_prover]

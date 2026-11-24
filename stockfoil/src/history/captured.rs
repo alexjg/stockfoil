@@ -1,5 +1,6 @@
 //! Persistent captured clocks and exact hash membership after compatible appends.
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use crate::{
     capture_refinement::{self, ReadState, frozen},
     graph, permission_refinement,
@@ -13,16 +14,17 @@ use std::sync::Arc;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
 
-verus! {
-
 #[cfg(verus_keep_ghost)]
-pub(crate) struct Meaning {
-    pub state: ReadState,
-    pub causal: Set<CommitHash>,
-    pub authorized: Set<CommitHash>,
-}
+#[path = "verus_proofs/captured.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::{Meaning, authorized, causal};
+
+verus! {
 
 /// Runtime storage is the original history ID and two shared clocks. Receipts are erased.
 #[cfg_attr(not(verus_keep_ghost), derive(Debug))]
@@ -32,18 +34,6 @@ pub(crate) struct Captured {
     participating: Arc<Clock>,
     #[cfg(verus_keep_ghost)] meaning: Ghost<Meaning>,
     #[cfg(verus_keep_ghost)] receipt: Tracked<crate::lineage::Receipt>,
-}
-
-pub(crate) open spec fn causal<P>(topology: &Topology<P>, heads: Seq<CommitHash>) -> Set<CommitHash> {
-    topology.hashes().dom().filter(|h: CommitHash| graph::history(topology.graph(),
-        parent_set(heads.map(|i: int, head: CommitHash| topology.hashes()[head]))).contains(topology.hashes()[h]@ as int))
-}
-
-pub(crate) open spec fn authorized<P>(topology: &Topology<P>, heads: Seq<CommitHash>, permissions: &WritePermissions) -> Set<CommitHash> {
-    topology.hashes().dom().filter(|h: CommitHash| permission_refinement::visible_in(
-        topology.graph(), topology.labels(), topology.owners_view(), topology.hashes(),
-        graph::history(topology.graph(), parent_set(heads.map(|i: int, head: CommitHash| topology.hashes()[head]))),
-        permissions, topology.hashes()[h]@ as int))
 }
 
 impl Clone for Captured {
@@ -60,30 +50,6 @@ impl Clone for Captured {
 }
 
 impl Captured {
-    #[verifier::type_invariant]
-    spec fn invariant(self) -> bool { self.valid() }
-
-    pub closed spec fn history_id(&self) -> u64 { self.identity.raw() }
-    pub closed spec fn lineage_id(&self) -> vstd::resource::Loc { self.receipt@.id() }
-    pub closed spec fn reached_view(&self) -> Clock { *self.reached }
-    pub closed spec fn origin(&self) -> ReadState { self.meaning@.state }
-    pub closed spec fn causal(&self) -> Set<CommitHash> { self.meaning@.causal }
-    pub closed spec fn authorized(&self) -> Set<CommitHash> { self.meaning@.authorized }
-    pub closed spec fn valid(&self) -> bool {
-        self.identity.lineage() == self.lineage_id()
-            && self.receipt@.state() == self.origin()
-            && frozen(&self.reached, self.origin(), self.causal())
-            && (forall|c: u32| self.reached_view().contents().contains_key(c) ==>
-                self.origin().labels[self.reached_view().contents()[c]@ as int] == c)
-            && frozen(&self.participating, self.origin(), self.authorized())
-    }
-    pub(crate) open spec fn compatible(&self, state: ReadState) -> bool { state.extends(self.origin()) }
-
-    pub(crate) proof fn prove_compatible<P>(tracked &self, tracked topology: &Topology<P>)
-        requires topology.valid(), self.lineage_id() == topology.lineage_id(),
-        ensures self.compatible(topology.read_state()),
-    { use_type_invariant(self); topology.compatible(self.receipt.borrow()); }
-
     pub(crate) fn new<P>(topology: &Topology<P>, heads: &[CommitHash], permissions: &WritePermissions) -> (out: Result<Self, CommitHash>)
         ensures match out {
             Err(h) => heads@.contains(h) && !topology.hashes().contains_key(h),
@@ -115,32 +81,6 @@ impl Captured {
             #[cfg(verus_keep_ghost)] meaning: Ghost(Meaning { state: topology.read_state(),
                 causal: causal(topology, heads@), authorized: authorized(topology, heads@, permissions) }),
             #[cfg(verus_keep_ghost)] receipt: Tracked(topology.snapshot()) })
-    }
-
-    /// Frozen causal coordinates remain meaningful in the originating history.
-    pub(crate) proof fn reached_facts<P>(tracked &self, tracked t: &Topology<P>)
-        requires t.valid(), self.lineage_id() == t.lineage_id(),
-        ensures self.reached_view().ordered(),
-            forall|c: u32| self.reached_view().contents().contains_key(c) ==> c < t.tables_view().len(),
-            self.causal().subset_of(t.hashes().dom()),
-            forall|h: CommitHash| self.causal().contains(h) == (t.hashes().contains_key(h)
-                && crate::history::clock::below(self.reached_view().lookup(t.nodes_view()[t.hashes()[h]@ as int].chain), t.hashes()[h]@ as usize)),
-    {
-        use_type_invariant(self);
-        self.prove_compatible(t);
-        t.permission_facts();
-        reveal(ReadState::extends);
-        assert forall|c: u32| self.reached_view().contents().contains_key(c) implies c < t.tables_view().len() by {
-            let tip = self.reached_view().contents()[c];
-            assert(t.read_state().labels[tip@ as int] == self.origin().labels[tip@ as int]);
-            t.traversal_node(tip);
-            assert(t.nodes_view()[tip@ as int].chain == c);
-        }
-        assert forall|h: CommitHash| self.causal().contains(h) == (t.hashes().contains_key(h)
-            && crate::history::clock::below(self.reached_view().lookup(t.nodes_view()[t.hashes()[h]@ as int].chain), t.hashes()[h]@ as usize)) by {
-            capture_refinement::frozen_membership(&self.reached_view(), self.origin(), t.read_state(), self.causal(), h);
-        }
-        assert(self.causal().subset_of(t.hashes().dom()));
     }
 
     pub(crate) fn reached(&self) -> (out: &Clock)

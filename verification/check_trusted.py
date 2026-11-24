@@ -213,6 +213,12 @@ def _mounted_verus_files(root: Path, analyzed: dict[str, tuple]) -> set[str]:
         if rel in mounted or rel not in analyzed:
             continue
         mounted.add(rel)
+        for target in analyzed[rel][4]:
+            if target == '.':
+                continue
+            resolved = (current.parent / target).resolve()
+            if resolved.is_file():
+                queue.append(resolved)
         base = current.parent if current.name == 'mod.rs' else current.parent / current.stem
         for mod_name in analyzed[rel][3]:
             for candidate in (base / f'{mod_name}.rs', base / mod_name / 'mod.rs'):

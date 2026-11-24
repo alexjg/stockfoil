@@ -2,6 +2,7 @@
 //! existing 32 bytes (not a hash computation). All application key packing,
 //! filtering and decoding is checked; only natural tuple sort is a std boundary.
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use crate::trusted::stdlib::{hash_less, hashes_sorted};
 use crate::{
     admission::signature_rows::Evidence, author::Author, commit_hash::CommitHash, meta::MemberShape,
@@ -10,11 +11,22 @@ use std::{cmp::Ordering, collections::BTreeSet};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/coverage_index.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::{
+    decoded, indexed_for, key, member_authors, packed_for, same_group_bit,
+};
+
 verus! {
-pub(crate) open spec fn key(author: Author) -> CommitHash { CommitHash(author.0) }
+
 fn author_key(author: &Author) -> (out: CommitHash) ensures out == key(*author), { CommitHash(author.0) }
+
 fn key_author(hash: &CommitHash) -> (out: Author) ensures key(out) == *hash, { Author(hash.0) }
 
 pub(crate) fn compare(a: &CommitHash,b: &CommitHash) -> (out: Ordering)
@@ -72,9 +84,6 @@ pub(crate) fn find_author(keys: &[CommitHash],author: &Author) -> (out: Option<u
     None
 }
 
-pub(crate) open spec fn member_authors(members: Seq<MemberShape>) -> Seq<CommitHash> {
-    members.map(|i: int,m: MemberShape| key(m.author))
-}
 fn collect_authors(members: &[MemberShape]) -> (out: Vec<CommitHash>)
     ensures hashes_sorted(out@), out@.no_duplicates(), out@.to_set() == member_authors(members@).to_set(),
 {
@@ -141,20 +150,8 @@ fn indexed_authors(members: &[MemberShape]) -> (out: (Vec<Author>,Vec<usize>,Vec
     (authors,author_of,keys)
 }
 
-pub(crate) proof fn same_group_bit(a: usize,b: usize)
-    requires a/64 == b/64, a%64 == b%64,
-    ensures a == b,
-{
-    assert(a == 64*(a/64)+a%64);
-    assert(b == 64*(b/64)+b%64);
-}
-
 pub(crate) type PackedRow = (usize,usize,usize,usize);
-pub(crate) open spec fn packed_for(k: PackedRow,keys: Seq<CommitHash>, evidence: Seq<Evidence>) -> bool {
-    &&& k.2 < evidence.len() && k.3 < keys.len()
-    &&& keys[k.3 as int] == key(evidence[k.2 as int].author)
-    &&& k.0 == k.3/64 && k.1 == usize::MAX-evidence[k.2 as int].member
-}
+
 fn collect_rows(keys: &[CommitHash],evidence: &[Evidence]) -> (out: Vec<PackedRow>)
     requires hashes_sorted(keys@), keys@.no_duplicates(),
     ensures out.len() <= evidence.len(), out@.no_duplicates(),
@@ -200,12 +197,8 @@ fn collect_rows(keys: &[CommitHash],evidence: &[Evidence]) -> (out: Vec<PackedRo
     out
 }
 
-pub(crate) open spec fn decoded(k: PackedRow) -> (usize,usize,usize) { (k.3,(usize::MAX-k.1) as usize,k.2) }
 fn decode(k: PackedRow) -> (out: (usize,usize,usize)) ensures out == decoded(k),
 { (k.3,usize::MAX-k.1,k.2) }
-pub(crate) open spec fn indexed_for(r: (usize,usize,usize),keys: Seq<CommitHash>,evidence: Seq<Evidence>) -> bool {
-    r.0 < keys.len() && r.2 < evidence.len() && keys[r.0 as int] == key(evidence[r.2 as int].author) && r.1 == evidence[r.2 as int].member
-}
 
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
@@ -271,6 +264,7 @@ pub(crate) struct CoverageIndex {
     pub author_of: Vec<usize>,
     pub rows: Vec<(usize,usize,usize)>,
 }
+
 impl CoverageIndex {
     pub(crate) fn new(members: &[MemberShape], evidence: &[Evidence]) -> (out: Self)
         ensures out.matches(members@,evidence@),
@@ -314,29 +308,8 @@ impl CoverageIndex {
         }
         out
     }
-
-    pub(crate) open spec fn row_before(a: (usize,usize,usize),b: (usize,usize,usize)) -> bool {
-        a.0/64 < b.0/64 || a.0/64 == b.0/64 && (a.1 > b.1 || a.1 == b.1 && a.2 < b.2)
-    }
-    pub(crate) open spec fn matches(&self,members: Seq<MemberShape>,evidence: Seq<Evidence>) -> bool {
-        &&& self.authors@.no_duplicates()
-        &&& self.authors@.map(|i: int,a: Author| key(a)).to_set() == member_authors(members).to_set()
-        &&& hashes_sorted(self.authors@.map(|i: int,a: Author| key(a)))
-        &&& self.author_of.len() == members.len()
-        &&& forall|i: int| #![trigger self.author_of@[i]] 0 <= i < members.len() ==> self.author_of@[i] < self.authors.len()
-            && self.authors@[self.author_of@[i] as int] == members[i].author
-        &&& self.rows.len() <= evidence.len()
-        &&& self.rows@.map(|i: int,r: (usize,usize,usize)| r.2).no_duplicates()
-        &&& forall|j: int| #![trigger self.rows@[j]] 0 <= j < self.rows.len() ==> {
-            let r=self.rows@[j];
-            &&& r.0 < self.authors.len() && r.2 < evidence.len()
-            &&& self.authors@[r.0 as int] == evidence[r.2 as int].author && r.1 == evidence[r.2 as int].member
-        }
-        &&& forall|r: int| 0 <= r < evidence.len() ==> self.authors@.contains(evidence[r].author)
-            == (exists|j: int| 0 <= j < self.rows.len() && self.rows@[j].2 == r)
-        &&& forall|i: int,j: int| 0 <= i < j < self.rows.len() ==> Self::row_before(self.rows@[i],self.rows@[j])
-    }
 }
+
 /// The actual native coverage state. Initialization and structural stepping are
 /// checked; their explicit predicates are not a global type/authentication invariant.
 #[cfg_attr(not(verus_keep_ghost),derive(Debug))]
@@ -348,19 +321,15 @@ pub(crate) struct Coverage {
     pub masks: Vec<u64>,
     pub needed: Vec<usize>,
 }
+
 impl Coverage {
-    pub(crate) open spec fn initialized(&self,members: Seq<MemberShape>,evidence: Seq<Evidence>) -> bool {
-        &&& self.index.matches(members,evidence)
-        &&& self.next_row == 0 && self.pass == 0 && self.remaining == members.len()
-        &&& self.masks.len() == members.len() && forall|i: int| 0 <= i < self.masks.len() ==> self.masks@[i] == 0
-        &&& self.needed.len() == 0
-    }
     pub(crate) fn from_members(members: &[MemberShape],evidence: &[Evidence]) -> (out: Self)
         ensures out.initialized(members@,evidence@),
     {
         Self {index:CoverageIndex::new(members,evidence),next_row:0,pass:0,remaining:members.len(),
             masks:vec![0u64;members.len()],needed:Vec::new()}
     }
+
     pub(crate) fn passes(&self) -> (out: usize)
         ensures out == (self.index.authors.len()+63)/64,
     {

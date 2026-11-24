@@ -2,7 +2,12 @@ use crate::commit_hash::CommitHash;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/write_permission.rs"]
+pub(crate) mod verus_proofs;
 
 verus! {
 
@@ -47,16 +52,6 @@ pub enum WritePermission {
     Denied,
 }
 
-impl WritePermission {
-    pub open spec fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Unbounded, Self::Unbounded) | (Self::Denied, Self::Denied) => true,
-            (Self::Bounded(a), Self::Bounded(b)) => a@ == b@,
-            _ => false,
-        }
-    }
-}
-
 impl Clone for WritePermission {
     fn clone(&self) -> (out: Self)
         ensures out.same(self),
@@ -75,11 +70,6 @@ impl Default for WritePermission {
     { Self::Denied }
 }
 
-#[cfg(verus_keep_ghost)]
-impl vstd::std_specs::cmp::PartialEqSpecImpl for WritePermission {
-    open spec fn obeys_eq_spec() -> bool { true }
-    open spec fn eq_spec(&self, other: &Self) -> bool { self.same(other) }
-}
 impl Eq for WritePermission {}
 
 impl PartialEq for WritePermission {

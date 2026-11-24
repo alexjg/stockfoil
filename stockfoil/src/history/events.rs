@@ -2,7 +2,15 @@
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/events.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub use verus_proofs::{after, before};
 
 verus! {
 
@@ -13,14 +21,6 @@ pub enum Vis {
     After,
     Both,
     Neither,
-}
-
-pub open spec fn before(vis: Vis) -> bool {
-    matches!(vis, Vis::Before | Vis::Both)
-}
-
-pub open spec fn after(vis: Vis) -> bool {
-    matches!(vis, Vis::After | Vis::Both)
 }
 
 pub fn classify(was_visible: bool, is_visible: bool) -> (result: Vis)

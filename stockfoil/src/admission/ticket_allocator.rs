@@ -6,6 +6,7 @@ use crate::trusted::stdlib::open_atomic_invariant;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::{
     atomic::PermissionU64,
     invariant::{AtomicInvariant, InvariantPredicate, open_atomic_invariant},
@@ -15,30 +16,23 @@ use vstd::{
         map::{GhostMapAuth, GhostPointsTo, GhostSubmap},
     },
 };
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/ticket_allocator.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::{TicketInvariant, global_ref, registry_id};
+
 verus! {
-#[cfg(verus_keep_ghost)]
-pub(crate) struct TicketInvariant;
-#[cfg(verus_keep_ghost)]
-impl InvariantPredicate<(int,Loc,u64),(PermissionU64,GhostMapAuth<u64,()>)> for TicketInvariant {
-    open spec fn inv(key: (int,Loc,u64),state: (PermissionU64,GhostMapAuth<u64,()>)) -> bool {
-        &&& state.0.id() == key.0 && state.1.id() == key.1 && state.0.value() >= key.2
-        &&& state.1@.len() == state.0.value()-key.2
-        &&& forall|id: u64| state.1@.contains_key(id) ==> key.2 <= id < state.0.value()
-    }
-}
+
 pub(crate) struct TicketAllocator {
     counter: RelaxedAtomic,
     #[cfg(verus_keep_ghost)] invariant: Tracked<AtomicInvariant<(int,Loc,u64),(PermissionU64,GhostMapAuth<u64,()>),TicketInvariant>>,
     #[cfg(verus_keep_ghost)] empty: Tracked<GhostSubmap<u64,()>>,
 }
+
 impl TicketAllocator {
-    #[verifier::type_invariant]
-    spec fn invariant(self) -> bool {self.valid()}
-    pub(crate) closed spec fn valid(&self) -> bool {
-        self.invariant@.constant().0 == self.counter.id() && self.empty@.id() == self.registry() && self.empty@@.is_empty() && self.initial() > 0
-    }
-    pub(crate) closed spec fn initial(&self) -> u64 {self.invariant@.constant().2}
-    pub(crate) closed spec fn registry(&self) -> Loc {self.invariant@.constant().1}
     pub(crate) const fn new(start: u64) -> (out: Self)
         requires start > 0,
         ensures out.valid(),out.initial() == start,
@@ -49,13 +43,7 @@ impl TicketAllocator {
         let tracked invariant=AtomicInvariant::new((counter.id(),registry.id(),start),(permission.get().tracked_unwrap(),registry),0);
         Self {counter,#[cfg(verus_keep_ghost)] invariant:Tracked(invariant),#[cfg(verus_keep_ghost)] empty:Tracked(empty)}
     }
-    pub(crate) proof fn empty_history(tracked &self) -> (tracked out: GhostSubmap<u64,()>)
-        ensures out.id() == self.registry(),out@.is_empty(),
-    {use_type_invariant(self);self.empty.borrow().empty()}
-    pub(crate) proof fn distinct(tracked point: &mut GhostPointsTo<u64,()>,tracked other: &GhostPointsTo<u64,()>)
-        requires old(point).id() == other.id(),
-        ensures final(point).key() == old(point).key(),final(point).key() != other.key(),
-    {point.disjoint(other);}
+
     /// Relaxed observations are conservatively modeled; Some is globally fresh.
     /// No fairness, starvation freedom or allocation-success liveness is assumed.
     #[verifier::exec_allows_no_decreases_clause]
@@ -86,12 +74,12 @@ impl TicketAllocator {
         }
     }
 }
+
 // Rust sees an initializer block after Verus erases the exec-static contract.
 #[allow(unused_braces)]
 pub(crate) exec static TICKETS: TicketAllocator ensures TICKETS.valid(),TICKETS.initial() == 1,
 {TicketAllocator::new(1)}
-pub(crate) open spec fn global_ref() -> &'static TicketAllocator {crate::trusted::stdlib::ticket_allocator_ref()}
-pub(crate) open spec fn registry_id() -> Loc {global_ref().registry()}
+
 pub(crate) fn global() -> (out: &'static TicketAllocator)
     ensures out == global_ref(),out.valid(),out.initial() > 0,
 {
@@ -99,9 +87,11 @@ pub(crate) fn global() -> (out: &'static TicketAllocator)
     proof {use_type_invariant(out);}
     out
 }
+
 pub(crate) fn next_ticket(#[cfg(verus_keep_ghost)] receipt: &mut Tracked<Option<GhostPointsTo<u64,()>>>) -> (out: Option<u64>)
     ensures match out {None => final(receipt)@ is None,Some(id) => 1 <= id < u64::MAX && final(receipt)@ is Some && final(receipt)@->Some_0.key() == id && final(receipt)@->Some_0.id() == registry_id()},
 {global().allocate(#[cfg(verus_keep_ghost)] {receipt})}
+
 } // verus!
 
 #[cfg(test)]

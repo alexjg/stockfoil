@@ -8,36 +8,26 @@ use crate::{
     trusted::stdlib,
 };
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use crate::{history::chain_tables, history::difference::tables_view, history::storage};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/append_plan.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::ready;
 
 verus! {
 
 pub(crate) struct Prepared {
     chain_row: Vec<NodeIdx>,
     author_row: Vec<u32>,
-}
-
-pub(crate) closed spec fn ready<P, C>(nodes: Vec<Node<CommitHash, P, C>>, ids: Vec<NodeIdx>,
-    tips: Vec<NodeIdx>, tables: Vec<Vec<NodeIdx>>, owners: Vec<Author>,
-    hashes: HashIndex, authors: AuthorIndex, prepared: Prepared,
-    chain: u32, author: Author, incoming: usize) -> bool {
-    &&& stdlib::vec_spare(nodes) > 0
-    &&& stdlib::vec_spare(ids) >= incoming
-    &&& hashes.reserved()
-    &&& if chain < tips.len() {
-        chain < tables.len() && stdlib::vec_spare(tables[chain as int]) > 0
-    } else {
-        &&& stdlib::vec_spare(tips) > 0
-        &&& stdlib::vec_spare(tables) > 0
-        &&& stdlib::vec_spare(owners) > 0
-        &&& authors.reserved(author)
-        &&& prepared.chain_row@.len() == 0 && stdlib::vec_spare(prepared.chain_row) > 0
-        &&& prepared.author_row@.len() == 0 && stdlib::vec_spare(prepared.author_row) > 0
-    }
 }
 
 /// Reservation can change capacities, never the logical topology or indexes.

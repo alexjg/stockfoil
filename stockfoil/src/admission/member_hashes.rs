@@ -5,43 +5,33 @@ use std::collections::BTreeMap;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/member_hashes.rs"]
+pub(crate) mod verus_proofs;
+
 verus! {
+
 #[cfg_attr(not(verus_keep_ghost), derive(Debug))]
 pub(crate) struct MemberHashes {
     values: Vec<CommitHash>,
     positions: BTreeMap<CommitHash,usize>,
 }
+
 /// Immutable result buffer: the temporary reverse index is not kept in parked
 /// Verified values. Only the checked builder can construct a nonempty value.
 #[cfg_attr(not(verus_keep_ghost), derive(Debug))]
 pub(crate) struct DistinctHashes { values: Vec<CommitHash> }
+
 impl DistinctHashes {
-    pub(crate) closed spec fn contents(&self) -> Seq<CommitHash> { self.values@ }
-    #[verifier::type_invariant]
-    spec fn invariant(self) -> bool { self.values@.no_duplicates() }
     pub(crate) fn as_slice(&self) -> (out: &[CommitHash])
         ensures out@ == self.contents(), out@.no_duplicates(),
     { proof { use_type_invariant(self); } &self.values }
 }
 
 impl MemberHashes {
-    pub(crate) closed spec fn contents(&self) -> Seq<CommitHash> { self.values@ }
-    pub(crate) closed spec fn valid(&self) -> bool {
-        &&& self.values@.no_duplicates()
-        &&& self.positions@.dom() == self.values@.to_set()
-        &&& forall|i: int| 0 <= i < self.values.len() ==> self.positions@[self.values@[i]] == i
-        &&& forall|h: CommitHash| self.positions@.contains_key(h) ==> self.positions@[h] < self.values.len()
-            && self.values@[self.positions@[h] as int] == h
-    }
-    #[verifier::type_invariant]
-    spec fn invariant(self) -> bool { self.valid() }
-
-    pub(crate) proof fn distinct(tracked &self)
-        ensures self.contents().no_duplicates(),
-    { use_type_invariant(self); }
-
     pub(crate) fn new() -> (out: Self) ensures out.contents().len() == 0,
     { Self::with_capacity(0) }
 
@@ -84,14 +74,6 @@ impl MemberHashes {
         proof { use_type_invariant(&previous); }
         let Self {values, positions: _positions} = previous;
         DistinctHashes {values}
-    }
-
-    pub(crate) open spec fn member_allowed(hash: CommitHash, id: ItemId) -> bool {
-        match id {
-            ItemId::Commit(_) => true,
-            ItemId::Fragment(range) => !range.boundary@.contains(hash)
-                && (hash == range.head || crate::history::publication::depth_value(hash) < crate::history::publication::depth_value(range.head)),
-        }
     }
 
     /// The actual duplicate/depth checks performed when a canonical member ends.
@@ -139,6 +121,7 @@ impl MemberHashes {
         *self = Self {values,positions};
     }
 }
+
 } // verus!
 
 #[cfg(test)]

@@ -12,13 +12,17 @@ use crate::{
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/received_hashing.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::parents_available;
+
 verus! {
-pub(crate) open spec fn parents_available(previous: Seq<CommitHash>, shape: MemberShape) -> bool {
-    forall|j: int| #![trigger shape.parents[j]] 0 <= j < shape.parents.len() ==>
-        match shape.parents[j] { ParentRef::Member(i) => i < previous.len(), _ => true }
-}
 
 /// Stream resolved parents directly into the hash; do not allocate a second
 /// parent vector for large remote members.
@@ -66,9 +70,8 @@ pub(crate) struct MemberPayload {
     payload: Blake3,
     total: u64,
 }
+
 impl MemberPayload {
-    pub(crate) closed spec fn current_bytes(&self) -> Seq<u8> { self.payload.bytes() }
-    pub(crate) closed spec fn charged(&self) -> u64 { self.total }
     pub(crate) fn new() -> (out: Self)
         ensures out.current_bytes() == Seq::<u8>::empty(), out.charged() == 0,
     { Self {payload:Blake3::new(),total:0} }
@@ -123,6 +126,7 @@ impl MemberPayload {
         Ok(hash)
     }
 }
+
 } // verus!
 
 #[cfg(test)]

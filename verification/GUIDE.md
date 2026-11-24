@@ -14,22 +14,25 @@ Trusted Computing Base (TCB) and test that the prover is actually working.
 Stockfoil avoids proving a disconnected toy model: **Cargo and Verus compile
 the exact same Rust module tree and function bodies directly in
 [`stockfoil/src/`](../stockfoil/src/).** Each type's `struct`/`enum` definition,
-its verified `verus! { ... }` `impl` blocks, and any Cargo-only
+its verified `verus! { ... }` executable `impl` blocks, and any Cargo-only
 `#[cfg(not(verus_keep_ghost))]` iterator/formatting adapters live together in
-the same file.
+the same implementation file, while all `spec fn`s, `proof fn`s, and ghost-only
+helper types are factored out into a companion `verus_proofs/` child submodule
+(`#[cfg(verus_keep_ghost)] mod verus_proofs;`) alongside each directory so the
+implementation files stay focused on executable Rust.
 
 ```text
-                    stockfoil/src/**/*.rs
-         (real executable Rust + Verus Ghost/spec code)
+      stockfoil/src/<module>.rs  +  verus_proofs/<module>.rs
+   (executable Rust + contracts)    (erased spec/proof lemmas)
                  /                            \
                 /                              \
    cargo build / cargo test            bash verification/verify.sh
   (not(verus_keep_ghost))                 (verus_keep_ghost)
               |                                     |
   verus_builtin_macros erases           verification/main.rs mounts
-  requires/ensures/proof/Ghost          stockfoil/src/**/*.rs +
-  -> zero-overhead Rust crate           verification/*.rs
-  -> zero Verus runtime deps            -> Z3 checks 2,840+ proof obligations
+  contracts; verus_proofs/ skipped      stockfoil/src/**/*.rs +
+  -> zero-overhead Rust crate           verus_proofs/*.rs + verification/*.rs
+  -> zero Verus runtime deps            -> Z3 checks 2,850+ proof obligations
 ```
 
 To make those proofs readable and immune to internal refactoring drift, the

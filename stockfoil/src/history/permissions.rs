@@ -4,6 +4,7 @@ use crate::{
     history::tree::Clock, write_permission::WritePermission, write_permissions::WritePermissions,
 };
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use crate::{
     authorization, graph,
     permission_refinement::{self as policy, resolved, selected},
@@ -13,16 +14,20 @@ use std::{collections::HashMap, sync::Arc};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/permissions.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+use verus_proofs::coordinate_bound;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::{bound_valid, coordinates};
+
 verus! {
-
-/// Stored prefix endpoints are actual nodes on the coordinate's chain.
-pub(crate) open spec fn coordinates<P>(topology: &Topology<P>, clock: &Clock) -> bool {
-    forall|c: u32| clock.contents().contains_key(c) ==> clock.contents()[c]@ < topology.labels().len()
-        && topology.labels()[clock.contents()[c]@ as int] == c
-}
-
 
 /// Unknown and out-of-selection frontier heads are discarded *before* ancestry.
 pub(crate) fn bounded_clock<P>(topology: &Topology<P>, reached: &Clock, frontier: &[CommitHash]) -> (out: Arc<Clock>)
@@ -120,16 +125,6 @@ pub(crate) fn bounded_clock<P>(topology: &Topology<P>, reached: &Clock, frontier
     out
 }
 
-pub(crate) open spec fn bound_valid<P>(topology: &Topology<P>, reached: &Clock,
-    permission: WritePermission, clock: &Clock) -> bool
-{
-    permission is Bounded && clock.valid() && coordinates(topology, clock)
-        && (forall|n: usize| n < topology.labels().len() ==>
-            crate::history::clock::below(clock.lookup(topology.labels()[n as int]), n)
-            == authorization::allowed(topology.graph(), selected(topology.labels(), reached),
-                policy::model(topology.hashes(), permission), n as int))
-}
-
 /// Explicit authors have separate bounds; all unlisted authors share one bound.
 struct Bounds {
     listed: HashMap<Author, Arc<Clock>>,
@@ -137,25 +132,6 @@ struct Bounds {
 }
 
 impl Bounds {
-    spec fn value(&self, permissions: &WritePermissions, author: Author) -> Option<Arc<Clock>> {
-        if permissions.authors().contains_key(author) {
-            if self.listed@.contains_key(author) { Some(self.listed@[author]) } else { None }
-        } else { self.unlisted }
-    }
-
-    spec fn ready(&self, permissions: &WritePermissions, author: Author) -> bool {
-        permissions.rule(author) is Bounded ==> self.value(permissions, author) is Some
-    }
-
-    spec fn valid<P>(&self, topology: &Topology<P>, reached: &Clock, permissions: &WritePermissions) -> bool {
-        &&& forall|a: Author| self.listed@.contains_key(a) ==> permissions.authors().contains_key(a)
-            && bound_valid(topology, reached, permissions.authors()[a], &*self.listed@[a])
-        &&& match self.unlisted {
-            Some(clock) => bound_valid(topology, reached, permissions.fallback(), &*clock),
-            None => true,
-        }
-    }
-
     fn new() -> (out: Self)
         ensures out.listed@ == Map::<Author, Arc<Clock>>::empty(), out.unlisted is None,
     { Self { listed: HashMap::new(), unlisted: None } }
@@ -225,16 +201,6 @@ fn compile_bounds<P>(topology: &Topology<P>, reached: &Clock, permissions: &Writ
         }
     }
     bounded
-}
-
-spec fn coordinate_bound(owners: Seq<Author>, permissions: &WritePermissions,
-    bounded: &Bounds, chain: u32, tip: NodeIdx) -> Option<NodeIdx>
-{
-    match permissions.rule(owners[chain as int]) {
-        WritePermission::Unbounded => Some(tip),
-        WritePermission::Bounded(_) => bounded.value(permissions, owners[chain as int]).unwrap().lookup(chain),
-        WritePermission::Denied => None,
-    }
 }
 
 /// Apply explicit rules or the unlisted fallback to an already selected history.

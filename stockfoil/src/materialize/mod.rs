@@ -9,6 +9,8 @@ pub(crate) mod corrections;
 pub(crate) mod edit;
 pub(crate) mod events;
 pub(crate) mod feedback;
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/invariants.rs"]
 pub(crate) mod invariants;
 pub(crate) mod local;
 pub(crate) mod materializer;

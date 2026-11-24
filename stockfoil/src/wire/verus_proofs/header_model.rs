@@ -143,9 +143,7 @@ pub(crate) open spec fn columns(bytes: Seq<u8>,n: usize,limit: usize) -> Parsed<
             Ok((ColumnsData {authors,counts,kinds,internal,external},tail))}}
     }}}}}
 }
-#[derive(Clone,Copy)]
-#[cfg_attr(not(verus_keep_ghost),derive(Debug))]
-pub(crate) struct Cursor {pub kind: usize,pub internal: usize,pub external: usize}
+pub(crate) use crate::wire::header::Cursor;
 pub(crate) open spec fn parent_step(cols: ColumnsData,external: Seq<CommitHash>,member: usize,cur: Cursor) -> Result<(ParentRef,Cursor),Error> {
     if cur.kind >= cols.kinds.len() {Err(Error::Malformed("parent kind"))}
     else if cols.kinds[cur.kind as int] {

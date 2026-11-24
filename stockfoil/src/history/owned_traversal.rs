@@ -1,5 +1,6 @@
 //! Owned materialization cursor with a maintained origin and growth-safe stepping.
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use crate::{commit_hash::CommitHash, history::commits};
 use crate::{
     error::Error, history::History, history::clock::NodeIdx, history::identity::Identity,
@@ -8,7 +9,12 @@ use crate::{
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/owned_traversal.rs"]
+pub(crate) mod verus_proofs;
 
 verus! {
 
@@ -22,34 +28,6 @@ pub(crate) struct OwnedTraversal {
 }
 
 impl OwnedTraversal {
-    #[verifier::type_invariant]
-    spec fn invariant(self) -> bool {
-        &&& self.origin@.topology.valid()
-        &&& self.identity.lineage() == self.receipt@.id()
-        &&& self.receipt@.id() == self.origin@.topology.lineage_id()
-        &&& self.receipt@.state() == self.origin@.topology.read_state()
-        &&& self.traversal is Some ==> self.traversal.unwrap().valid(&self.origin@)
-    }
-
-    pub(crate) closed spec fn history_id(&self) -> u64 { self.identity.raw() }
-    pub(crate) closed spec fn lineage_id(&self) -> vstd::resource::Loc { self.identity.lineage() }
-    pub(crate) closed spec fn count(&self) -> usize { match self.traversal { None => 0, Some(t) => t.count() } }
-    closed spec fn selected(&self) -> Set<NodeIdx> { match self.traversal { None => Set::empty(), Some(t) => t.selected(&self.origin@) } }
-    pub(crate) closed spec fn remaining_hashes(&self) -> Set<CommitHash> { commits::project(&self.origin@.topology, self.selected()) }
-
-    pub(crate) open spec fn eligible(&self, history: &History, hash: CommitHash) -> bool {
-        self.remaining_hashes().contains(hash) && forall|a: CommitHash| self.remaining_hashes().contains(a) && a != hash
-            ==> !history.strict_ancestor(a, hash)
-    }
-
-    pub(crate) proof fn facts(tracked &self)
-        ensures self.count() == self.remaining_hashes().len(),
-    {
-        use_type_invariant(self);
-        if let Some(cursor) = &self.traversal { cursor.facts(&self.origin@); }
-        commits::projection(&self.origin@.topology, self.selected());
-    }
-
     pub(crate) fn new(history: &History, differences: &[(&Clock, &Clock)]) -> (out: Self)
         requires crate::history::traversal_init::inputs(history.topology.tables_view(), differences@),
         ensures out.history_id() == history.history_id(),

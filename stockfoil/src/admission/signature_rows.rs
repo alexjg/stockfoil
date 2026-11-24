@@ -7,9 +7,18 @@ use crate::{
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/signature_rows.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::{batch_end, rejected_as, row_accepted, rows_accepted};
+
 verus! {
+
 /// A signature by `author` over the hash of member `member`.
 #[cfg_attr(not(verus_keep_ghost), derive(Clone, Copy, Debug, PartialEq, Eq))]
 pub struct Evidence {
@@ -19,27 +28,6 @@ pub struct Evidence {
 }
 
 pub(crate) const SIGNATURE_COST: usize = 16 * 1024;
-
-pub(crate) open spec fn row_accepted(hashes: Seq<CommitHash>, row: Evidence) -> bool {
-    row.member < hashes.len() && signature_check::accepted(row.author,hashes[row.member as int],row.signature)
-}
-pub(crate) open spec fn rows_accepted(hashes: Seq<CommitHash>, rows: Seq<Evidence>, start: int, end: int) -> bool {
-    forall|i: int| #![trigger rows[i]] start <= i < end ==> row_accepted(hashes,rows[i])
-}
-pub(crate) open spec fn rejected_as(hashes: Seq<CommitHash>, row: Evidence, error: Error) -> bool {
-    if row.member >= hashes.len() { error == Error::InvalidItem("signature target out of range") }
-    else if !crate::trusted::ed25519_boundary::valid_public_key(row.author.0) { error == Error::InvalidPublicKey(row.author) }
-    else { !crate::trusted::ed25519_boundary::valid_signature(row.author.0,hashes[row.member as int].0@,row.signature.0)
-        && error == Error::InvalidSignature {author:row.author,member:row.member} }
-}
-pub(crate) open spec fn batch_end(count: nat, start: nat, budget: nat) -> nat {
-    if start >= count { count } else {
-        let requested=budget / (SIGNATURE_COST as nat);
-        let requested=if requested == 0 {1nat} else {requested};
-        let remaining=(count-start) as nat;
-        start + if requested < remaining {requested} else {remaining}
-    }
-}
 
 /// The exact key/message/row target loop used by Verifier's signature phase.
 pub(crate) fn check_signature_batch(hashes: &[CommitHash], rows: &[Evidence], start: usize, budget: usize)
@@ -87,6 +75,7 @@ pub(crate) fn check_signature_batch(hashes: &[CommitHash], rows: &[Evidence], st
     }
     Ok((end,count*SIGNATURE_COST))
 }
+
 } // verus!
 
 #[cfg(test)]

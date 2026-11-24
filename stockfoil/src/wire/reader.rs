@@ -1,5 +1,6 @@
 //! Checked byte consumption shared by wire headers and durable metadata decoders.
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use crate::wire::primitives::{
     blob_model, blob_remainder, canonical_u32, groups, number_model, unsigned_result,
     unsigned_unique,
@@ -9,28 +10,21 @@ use crate::{commit_hash::CommitHash, error::Error};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/reader.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::{fits_count, prefix_count};
 
 verus! {
 
 pub(crate) struct Reader<'a>(&'a [u8]);
 
-pub(crate) open spec fn prefix_count(bytes: Seq<u8>) -> u64
-    recommends bytes.len() >= 8,
-{
-    (bytes[0] as u64) | (bytes[1] as u64) << 8 | (bytes[2] as u64) << 16
-        | (bytes[3] as u64) << 24 | (bytes[4] as u64) << 32 | (bytes[5] as u64) << 40
-        | (bytes[6] as u64) << 48 | (bytes[7] as u64) << 56
-}
-
-pub(crate) open spec fn fits_count(bytes: Seq<u8>, width: int) -> bool {
-    bytes.len() >= 8 && width > 0 && prefix_count(bytes) <= usize::MAX
-        && prefix_count(bytes) <= (bytes.len() - 8) / width
-}
-
 impl<'a> Reader<'a> {
-    pub(crate) closed spec fn unread(&self) -> Seq<u8> { self.0@ }
-
     pub(crate) fn new(bytes: &'a [u8]) -> (out: Self)
         ensures out.unread() == bytes@,
     { Self(bytes) }
@@ -167,6 +161,7 @@ impl<'a> Reader<'a> {
         assert(exists|m: int| canonical_u32(bytes@,m) && value == groups(bytes@,m as nat) && self.unread() == bytes@.skip(m));
         Ok(value as usize)
     }
+
     pub(crate) fn blob(&mut self) -> (out: Result<&'a [u8],Error>)
         ensures final(self).unread() == blob_remainder(old(self).unread()),match out {
             Ok(body) => exists|n: int| canonical_u32(old(self).unread(),n) && body.len() == groups(old(self).unread(),n as nat)
@@ -191,4 +186,5 @@ impl<'a> Reader<'a> {
         }
     }
 }
+
 } // verus!

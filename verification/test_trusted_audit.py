@@ -73,7 +73,7 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_stockfoil_column_policy_cannot_be_assumed(self):
-        path=self.root / 'stockfoil/src/wire/column_model.rs'
+        path=self.root / 'stockfoil/src/wire/verus_proofs/column_model.rs'
         path.write_text(path.read_text().replace('pub open spec fn step(', '#[verifier::external_body]\npub open spec fn step('))
         with self.assertRaisesRegex(ValueError,'Unlisted trusted'):audit(self.root)
 
@@ -95,7 +95,7 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_header_interpretation_cannot_be_assumed(self):
-        path=self.root / 'stockfoil/src/wire/header_model.rs';anchor='pub(crate) open spec fn decode('
+        path=self.root / 'stockfoil/src/wire/verus_proofs/header_model.rs';anchor='pub(crate) open spec fn decode('
         original=path.read_text();self.assertIn(anchor,original);path.write_text(original.replace(anchor,'#[verifier::external_body]\n'+anchor))
         with self.assertRaisesRegex(ValueError,'Unlisted trusted'):audit(self.root)
 
@@ -274,9 +274,9 @@ class TrustAudit(unittest.TestCase):
         for file, anchor in (
             ('history/assembly.rs', 'pub(crate) fn assemble('),
             ('history/assembly.rs', 'pub(crate) fn complete_assembled('),
-            ('history/assembly.rs', 'proof fn packed_cost_bound'),
-            ('history/assembly.rs', 'proof fn projected_coverage('),
-            ('history/assembly.rs', 'proof fn uncovered_fragment_blocker('),
+            ('history/verus_proofs/assembly.rs', 'pub(super) proof fn packed_cost_bound'),
+            ('history/verus_proofs/assembly.rs', 'pub(crate) proof fn projected_coverage('),
+            ('history/verus_proofs/assembly.rs', 'pub(super) proof fn uncovered_fragment_blocker('),
             ('history/draft_admission.rs', 'fn admit_draft_pass('),
             ('history/draft_admission.rs', 'pub(crate) fn admit_ready_drafts('),
             ('history/core.rs', 'pub fn sign('),
@@ -331,8 +331,12 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
         path.write_text(original)
-        path = self.root / 'stockfoil/src/admission/driver.rs'
-        for anchor in ('pub(crate) fn advance(', 'pub(crate) fn advance_with_format(', 'proof fn binding_still_placed('):
+        for rel, anchor in (
+            ('stockfoil/src/admission/driver.rs', 'pub(crate) fn advance('),
+            ('stockfoil/src/admission/driver.rs', 'pub(crate) fn advance_with_format('),
+            ('stockfoil/src/admission/verus_proofs/driver.rs', 'pub(super) proof fn binding_still_placed('),
+        ):
+            path = self.root / rel
             with self.subTest(anchor=anchor):
                 original = path.read_text()
                 self.assertIn(anchor, original)
@@ -784,8 +788,8 @@ class TrustAudit(unittest.TestCase):
     def test_wire_encoder_uses_checked_metadata_projection(self):
         for file, anchors in (
             ('wire/tables.rs', ('fn sorted_authors(', 'fn index_keys(')),
-            ('wire/projection.rs', ('pub(crate) fn project(', 'fn parents_to_columns(',
-                                    'pub(crate) proof fn decoded_members(', 'pub(crate) proof fn decoded_rows(')),
+            ('wire/projection.rs', ('pub(crate) fn project(', 'fn parents_to_columns(')),
+            ('wire/verus_proofs/projection.rs', ('pub(crate) proof fn decoded_members(', 'pub(crate) proof fn decoded_rows(')),
         ):
             path = self.root / 'stockfoil/src' / file
             original = path.read_text()
@@ -799,7 +803,7 @@ class TrustAudit(unittest.TestCase):
     def test_wire_encoder_uses_checked_column_writers(self):
         for file, anchors in (
             ('wire/column_write.rs', ('pub(crate) fn write_integers(', 'pub(crate) fn write_booleans(')),
-            ('wire/column_model.rs', ('proof fn read_written_trace(',)),
+            ('wire/verus_proofs/column_model.rs', ('proof fn read_written_trace(',)),
             ('wire/primitives.rs', ('pub(crate) fn append_signed(',)),
         ):
             path = self.root / 'stockfoil/src' / file
@@ -828,10 +832,14 @@ class TrustAudit(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
                 audit(self.root)
             path.write_text(original)
-        path = self.root / 'stockfoil/src/wire/primitives.rs'
-        original = path.read_text()
-        for anchor in ('pub(crate) fn append_unsigned(', 'pub(crate) fn append_blob(',
-                       'pub(crate) fn wrap_header(', 'pub(crate) proof fn header_before_body('):
+        for rel, anchor in (
+            ('stockfoil/src/wire/primitives.rs', 'pub(crate) fn append_unsigned('),
+            ('stockfoil/src/wire/primitives.rs', 'pub(crate) fn append_blob('),
+            ('stockfoil/src/wire/primitives.rs', 'pub(crate) fn wrap_header('),
+            ('stockfoil/src/wire/verus_proofs/primitives.rs', 'pub(crate) proof fn header_before_body('),
+        ):
+            path = self.root / rel
+            original = path.read_text()
             self.assertIn(anchor, original)
             path.write_text(original.replace(anchor, '#[verifier::external_body]\n' + anchor))
             with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
@@ -868,10 +876,10 @@ class TrustAudit(unittest.TestCase):
 
     def test_export_evidence_provenance_cannot_be_trusted(self):
         for relative, anchor in (
-            ('stockfoil/src/history/attestation.rs', 'pub(crate) proof fn export_evidence_frame('),
+            ('stockfoil/src/history/verus_proofs/attestation.rs', 'pub(crate) proof fn export_evidence_frame('),
             ('verification/attestation_growth.rs', 'proof fn preserve_export_evidence('),
-            ('stockfoil/src/history/export_item.rs', 'pub(crate) proof fn export_item_ready_from_inventory('),
-            ('stockfoil/src/history/export_item.rs', 'pub(crate) proof fn export_plan_follows('),
+            ('stockfoil/src/history/verus_proofs/export_item.rs', 'pub(crate) proof fn export_item_ready_from_inventory('),
+            ('stockfoil/src/history/verus_proofs/export_item.rs', 'pub(crate) proof fn export_plan_follows('),
         ):
             path = self.root / relative
             original = path.read_text()
@@ -1100,7 +1108,7 @@ class TrustAudit(unittest.TestCase):
             ('materialize/checkpoint.rs', '    fn decode('),
             ('materialize/checkpoint_parts.rs', 'pub(crate) fn decode_progress('),
             ('wire/rejection_codec.rs', 'pub(crate) fn decode('),
-            ('wire/rejection_codec.rs', 'pub(crate) proof fn encoding_decodes('),
+            ('wire/verus_proofs/rejection_codec.rs', 'pub(crate) proof fn encoding_decodes('),
         ]:
             with self.subTest(file=file, anchor=anchor):
                 path = self.root / 'stockfoil/src' / file
@@ -1122,7 +1130,7 @@ class TrustAudit(unittest.TestCase):
             ('materialize/view.rs', '    pub fn from_bytes('),
             ('materialize/view.rs', '    fn decode_cursor('),
             ('wire/permission_map_codec.rs', 'pub(crate) fn decode('),
-            ('wire/permission_map_codec.rs', 'pub(crate) proof fn encoding_decodes('),
+            ('wire/verus_proofs/permission_map_codec.rs', 'pub(crate) proof fn encoding_decodes('),
             ('write_permissions.rs', '    pub(crate) fn ordered_keys('),
         ]:
             with self.subTest(file=file, anchor=anchor):
@@ -1165,9 +1173,9 @@ class TrustAudit(unittest.TestCase):
     def test_unchecked_counter_origin_and_invariants_are_rejected(self):
         for file, anchor in [
             ('materialize/feedback.rs', '    pub(crate) fn new(next: Checkpoint,'),
-            ('materialize/invariants.rs', 'pub(crate) proof fn translated_inventory('),
-            ('materialize/invariants.rs', 'pub(crate) proof fn round_preserves_counts('),
-            ('materialize/invariants.rs', '    pub(crate) proof fn counter_consistency_definition()'),
+            ('materialize/verus_proofs/invariants.rs', 'pub(crate) proof fn translated_inventory('),
+            ('materialize/verus_proofs/invariants.rs', 'pub(crate) proof fn round_preserves_counts('),
+            ('materialize/verus_proofs/invariants.rs', '    pub(crate) proof fn counter_consistency_definition()'),
         ]:
             with self.subTest(file=file, anchor=anchor):
                 path = self.root / 'stockfoil/src' / file
@@ -1179,7 +1187,7 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_unchecked_checkpoint_invariants_are_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/invariants.rs'
+        path = self.root / 'stockfoil/src/materialize/verus_proofs/invariants.rs'
         original = path.read_text()
         for anchor in ['    pub(crate) proof fn checkpoint_consistency_definition()',
                        'pub(crate) proof fn rejection_count_union(',
@@ -1192,7 +1200,7 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_unchecked_source_lifecycle_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/core.rs'
+        path = self.root / 'stockfoil/src/materialize/verus_proofs/core.rs'
         original = path.read_text()
         anchor = '    pub(crate) proof fn source_consistency_definition()'
         self.assertIn(anchor, original)
@@ -1765,6 +1773,12 @@ class TrustAudit(unittest.TestCase):
     def test_unmounted_production_module_is_rejected(self):
         path = self.root / 'stockfoil/src/sneaky.rs'
         path.write_text('pub fn unverified() {}\n')
+        with self.assertRaisesRegex(ValueError, 'Production module not mounted in verification/main.rs'):
+            audit(self.root)
+
+    def test_unmounted_verus_proofs_file_is_rejected(self):
+        path = self.root / 'stockfoil/src/ledger/verus_proofs/orphan.rs'
+        path.write_text('pub fn orphan() {}\n')
         with self.assertRaisesRegex(ValueError, 'Production module not mounted in verification/main.rs'):
             audit(self.root)
 

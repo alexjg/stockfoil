@@ -1,6 +1,7 @@
 //! Production materialization planning and emission, including captured permissions and batching.
 use crate::materialize::view::{MaterializationCursor, ViewPoint};
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use crate::{capture_refinement::frozen, graph, storage_refinement::parent_set};
 use crate::{
     commit_hash::CommitHash, error::Error, history::History,
@@ -8,6 +9,7 @@ use crate::{
     write_permissions::WritePermissions,
 };
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use crate::{
     history::captured,
     history::clock::{NodeIdx, below},
@@ -23,17 +25,23 @@ use std::sync::Arc;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
 
-verus! {
-
 #[cfg(verus_keep_ghost)]
-pub(crate) struct EmissionMeaning {
-    pub state: crate::capture_refinement::ReadState,
-    pub delivered: Set<CommitHash>,
-    pub before: Set<CommitHash>,
-    pub after: Set<CommitHash>,
-}
+#[path = "verus_proofs/change_plan.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+use verus_proofs::schedule_push;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::{
+    EmissionMeaning, bounded, causal_coordinates, covered_history, eligible, hash_le, hashes,
+    known, mapped, records, schedule_facts, scheduled,
+};
+
+verus! {
 
 /// One metadata change for a materializer. Contains no payload bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,93 +74,6 @@ pub(crate) struct ChangePlan {
     pub(crate) delivered_before: Arc<Clock>,
     pub(crate) before: Clock,
     pub(crate) after: Clock,
-}
-
-pub(crate) open spec fn eligible(history: &History, selected: Set<CommitHash>, hash: CommitHash) -> bool {
-    selected.contains(hash) && forall|a: CommitHash| selected.contains(a) && a != hash ==> !history.strict_ancestor(a, hash)
-}
-
-pub(crate) open spec fn hash_le(a: CommitHash, b: CommitHash) -> bool { a == b || crate::trusted::stdlib::hash_less(a, b) }
-
-/// Each record is the least ready hash after removing the preceding records.
-pub(crate) open spec fn scheduled(history: &History, initial: Set<CommitHash>, hashes: Seq<CommitHash>) -> bool {
-    forall|i: int| #![trigger hashes[i]] 0 <= i < hashes.len() ==> {
-        let remaining = initial.difference(hashes.take(i).to_set());
-        eligible(history, remaining, hashes[i]) && forall|h: CommitHash| eligible(history, remaining, h) ==> hash_le(hashes[i], h)
-    }
-}
-
-proof fn schedule_push(history: &History, initial: Set<CommitHash>, hashes: Seq<CommitHash>, hash: CommitHash)
-    requires scheduled(history, initial, hashes), eligible(history, initial.difference(hashes.to_set()), hash),
-        forall|h: CommitHash| eligible(history, initial.difference(hashes.to_set()), h) ==> hash_le(hash, h),
-    ensures scheduled(history, initial, hashes.push(hash)),
-{
-    assert forall|i: int| #![trigger hashes.push(hash)[i]] 0 <= i < hashes.push(hash).len() implies {
-        let remaining = initial.difference(hashes.push(hash).take(i).to_set());
-        eligible(history, remaining, hashes.push(hash)[i]) && forall|h: CommitHash| eligible(history, remaining, h) ==> hash_le(hashes.push(hash)[i], h)
-    } by {
-        if i < hashes.len() { assert(hashes.push(hash).take(i) =~= hashes.take(i)); }
-        else { assert(hashes.push(hash).take(i) =~= hashes); }
-    }
-}
-
-pub(crate) proof fn schedule_facts(history: &History, initial: Set<CommitHash>, hashes: Seq<CommitHash>)
-    requires scheduled(history, initial, hashes),
-    ensures hashes.no_duplicates(), hashes.to_set().subset_of(initial),
-        forall|i: int, j: int| 0 <= i < j < hashes.len() ==> !history.strict_ancestor(hashes[j], hashes[i]),
-{
-    assert forall|i: int, j: int| 0 <= i < j < hashes.len() implies hashes[i] != hashes[j] by {
-        assert(hashes.take(j)[i] == hashes[i]);
-        assert(hashes.take(j).contains(hashes[i]));
-    }
-    assert(hashes.no_duplicates());
-    assert forall|h: CommitHash| hashes.to_set().contains(h) implies initial.contains(h) by {
-        let i = choose|i: int| 0 <= i < hashes.len() && hashes[i] == h;
-        assert(eligible(history, initial.difference(hashes.take(i).to_set()), h));
-    }
-    assert forall|i: int, j: int| 0 <= i < j < hashes.len() implies !history.strict_ancestor(hashes[j], hashes[i]) by {
-        assert(!hashes.take(i).contains(hashes[j])) by {
-            if hashes.take(i).contains(hashes[j]) {
-                let k = choose|k: int| 0 <= k < i && hashes[k] == hashes[j];
-            }
-        }
-        assert(initial.contains(hashes[j]));
-        assert(eligible(history, initial.difference(hashes.take(i).to_set()), hashes[i]));
-    }
-}
-
-pub(crate) open spec fn hashes(records: Seq<Change>) -> Seq<CommitHash> { records.map(|i: int, c: Change| c.hash) }
-
-pub(crate) open spec fn mapped(history: &History, change: Change, delivered: Set<CommitHash>, before: Set<CommitHash>, after: Set<CommitHash>) -> bool {
-    &&& history.known(change.hash)
-    &&& change.payload == history.topology.nodes_view()[history.topology.hashes()[change.hash]@ as int].payload
-    &&& change.newly_delivered == !delivered.contains(change.hash)
-    &&& events::before(change.visibility) == before.contains(change.hash)
-    &&& events::after(change.visibility) == after.contains(change.hash)
-}
-
-pub(crate) open spec fn known<P>(t: &Topology<P>, heads: Seq<CommitHash>) -> bool {
-    forall|i: int| 0 <= i < heads.len() ==> t.hashes().contains_key(heads[i])
-}
-
-pub(crate) open spec fn bounded<P>(t: &Topology<P>, clock: &Clock) -> bool {
-    clock.ordered() && forall|c: u32| clock.contents().contains_key(c) ==> c < t.tables_view().len()
-}
-
-pub(crate) open spec fn records(delivered: Set<CommitHash>, old: Set<CommitHash>, before: Set<CommitHash>, after: Set<CommitHash>) -> Set<CommitHash> {
-    delivered.difference(old).union(before.difference(after)).union(after.difference(before))
-}
-
-pub(crate) proof fn causal_coordinates<P>(t: &Topology<P>, clock: &Clock, covered: ISet<int>)
-    requires t.valid(), clock.valid(), crate::history::ancestry_walk::summarizes(clock.contents(), t.labels(), covered),
-    ensures bounded(t, clock), forall|c: u32| clock.contents().contains_key(c) ==> clock.contents()[c]@ < t.labels().len(),
-{
-    t.permission_facts();
-    assert forall|c: u32| clock.contents().contains_key(c) implies c < t.tables_view().len() by {
-        let n = clock.contents()[c];
-        t.traversal_node(n);
-        assert(t.nodes_view()[n@ as int].chain == c);
-    }
 }
 
 pub(crate) fn delivery<P>(t: &Topology<P>, heads: &[CommitHash]) -> (out: Result<Arc<Clock>, Error>)
@@ -228,40 +149,7 @@ fn covers<P>(t: &Topology<P>, delivered: &Clock, heads: &[CommitHash],
     true
 }
 
-/// Causal closure lifts checked head coverage to all records below those heads.
-pub(crate) proof fn covered_history<P>(t: &Topology<P>, heads: Seq<CommitHash>, delivered: Seq<CommitHash>)
-    requires t.valid(), known(t, heads), known(t, delivered), heads.to_set().subset_of(captured::causal(t, delivered)),
-    ensures captured::causal(t, heads).subset_of(captured::causal(t, delivered)),
-{
-    assert forall|h: CommitHash| captured::causal(t, heads).contains(h) implies captured::causal(t, delivered).contains(h) by {
-        let n = t.hashes()[h]@ as int;
-        let resolved = heads.map(|i: int, head: CommitHash| t.hashes()[head]);
-        let head = choose|head: int| parent_set(resolved).contains(head) && graph::reaches(t.graph(), n, head);
-        let i = choose|i: int| 0 <= i < resolved.len() && resolved[i]@ == head;
-        assert(heads.to_set().contains(heads[i]));
-        graph::history_closed(t.graph(), parent_set(delivered.map(|i: int, h: CommitHash| t.hashes()[h])), n, head);
-    }
-}
-
 impl ChangePlan {
-    #[verifier::type_invariant]
-    spec fn invariant(self) -> bool {
-        &&& self.identity.lineage() == self.receipt@.id()
-        &&& self.receipt@.state() == self.meaning@.state
-        &&& frozen(&self.delivered_before, self.meaning@.state, self.delivered_members())
-        &&& frozen(&self.before, self.meaning@.state, self.before_members())
-        &&& frozen(&self.after, self.meaning@.state, self.after_members())
-        &&& self.traversal is Some ==> self.traversal.unwrap().history_id() == self.history_id()
-    }
-    pub(crate) closed spec fn selected(&self) -> Set<CommitHash> { match self.traversal { None => Set::empty(), Some(t) => t.remaining_hashes() } }
-    pub(crate) closed spec fn history_id(&self) -> u64 { self.identity.raw() }
-    pub(crate) closed spec fn delivery_clock(&self) -> Clock { *self.delivered_before }
-    pub(crate) closed spec fn before_clock(&self) -> Clock { self.before }
-    pub(crate) closed spec fn after_clock(&self) -> Clock { self.after }
-    pub(crate) closed spec fn delivered_members(&self) -> Set<CommitHash> { self.meaning@.delivered }
-    pub(crate) closed spec fn before_members(&self) -> Set<CommitHash> { self.meaning@.before }
-    pub(crate) closed spec fn after_members(&self) -> Set<CommitHash> { self.meaning@.after }
-
     pub(crate) fn remaining(&self) -> (out: usize) ensures out == self.selected().len(),
     { match &self.traversal { None => 0, Some(t) => t.remaining() } }
 
@@ -274,7 +162,6 @@ impl ChangePlan {
         proof { history.topology.established(); history.representation(); }
         if self.identity.same(history.topology.identity()) { Ok(()) } else { Err(Error::WrongHistory) }
     }
-    pub(crate) closed spec fn identity_lineage(&self) -> vstd::resource::Loc { self.identity.lineage() }
 
     /// Emit metadata from the captured clocks, even when History has grown.
     pub(crate) fn next(&mut self, history: &History) -> (out: Result<Option<Change>, Error>)
@@ -407,17 +294,6 @@ pub struct Changes {
 }
 
 impl Changes {
-    pub(crate) proof fn metadata(&self)
-        ensures self.delivery_view() == self.delivery_heads@, self.target_view() == self.target, self.history_id() == self.plan.history_id(),
-    {}
-    pub closed spec fn selected(&self) -> Set<CommitHash> { self.plan.selected() }
-    pub closed spec fn history_id(&self) -> u64 { self.plan.history_id() }
-    pub closed spec fn delivered_members(&self) -> Set<CommitHash> { self.plan.delivered_members() }
-    pub closed spec fn before_members(&self) -> Set<CommitHash> { self.plan.before_members() }
-    pub closed spec fn after_members(&self) -> Set<CommitHash> { self.plan.after_members() }
-    pub closed spec fn delivery_view(&self) -> Seq<CommitHash> { self.delivery_heads@ }
-    pub closed spec fn target_view(&self) -> ViewPoint { self.target }
-
     /// Records remaining without expanding the retained intervals.
     pub fn remaining(&self) -> (out: usize) ensures out == self.selected().len(),
     { self.plan.remaining() }

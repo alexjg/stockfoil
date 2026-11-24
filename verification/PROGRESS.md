@@ -13,10 +13,12 @@ API, and the TCB;
 ## Boundaries
 
 - [The verifier harness](main.rs) checks the same Rust bodies Cargo builds from
-  `stockfoil/src/`; specifications and ghost code are erased in ordinary builds,
-  while any Cargo-only `#[cfg(not(verus_keep_ghost))]` glue lives in the same
-  module and is pinned in [`public_api_wiring.json`](public_api_wiring.json).
-  Pure refinements and proof consumers live in `verification/`.
+  `stockfoil/src/`, with `spec fn`s, `proof fn`s, and ghost types factored into
+  companion `verus_proofs/` child submodules (`#[cfg(verus_keep_ghost)]`);
+  specifications and ghost code are erased in ordinary builds, while any
+  Cargo-only `#[cfg(not(verus_keep_ghost))]` glue lives in the same module and
+  is pinned in [`public_api_wiring.json`](public_api_wiring.json). Pure
+  refinements and proof consumers live in `verification/`.
 - The [trust audit](check_trusted.py) enforces **65 explicit contracts**:
   [48 Rust/stdlib](trusted_stdlib.json), [5 BLAKE3](trusted_blake3.json),
   [3 Ed25519](trusted_ed25519.json), and [9 Hexane](trusted_hexane.json).

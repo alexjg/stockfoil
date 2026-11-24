@@ -9,6 +9,7 @@ use crate::{
     wire::rejection_codec as rejections,
 };
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use crate::{
     materialize::checkpoint_parts::{FollowData, ProgressData},
     materialize::view::CursorData,
@@ -18,7 +19,18 @@ use std::collections::BTreeMap;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/checkpoint.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub use verus_proofs::{CheckpointData, same_progress};
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::{frame_roundtrip, frame_unique, framed, magic, parse_frame};
 
 verus! {
 
@@ -73,50 +85,21 @@ pub struct InProgress {
     pub applied: u64,
 }
 
-
-impl Follow {
-    pub open spec fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Working, Self::Working) | (Self::Signed, Self::Signed) => true,
-            (Self::Pinned(a), Self::Pinned(b)) => a@ == b@,
-            _ => false,
-        }
-    }
-}
 impl Default for Follow {
     fn default() -> (out: Self) ensures out is Working, { Self::Working }
 }
+
 impl Clone for Follow {
     fn clone(&self) -> (out: Self) ensures out.same(self),
     { match self { Self::Working => Self::Working, Self::Signed => Self::Signed, Self::Pinned(heads) => Self::Pinned(heads.clone()) } }
 }
 
-impl InProgress {
-    pub open spec fn same(&self, other: &Self) -> bool {
-        self.target.same(&other.target) && self.delivery_heads@ == other.delivery_heads@ && self.applied == other.applied
-    }
-}
 impl Clone for InProgress {
     fn clone(&self) -> (out: Self) ensures out.same(self),
     { Self { target: self.target.clone(), delivery_heads: self.delivery_heads.clone(), applied: self.applied } }
 }
-pub open spec fn same_progress(a: Option<InProgress>, b: Option<InProgress>) -> bool {
-    match (a, b) { (Some(x), Some(y)) => x.same(&y), (None, None) => true, _ => false }
-}
 
 impl Checkpoint {
-    pub(crate) proof fn representation(&self)
-        ensures self.follow_view() == self.follow, self.cursor_view() == self.cursor,
-            self.rejected_view() == self.rejected@, self.progress_view() == self.in_progress,
-    {}
-    pub closed spec fn follow_view(&self) -> Follow { self.follow }
-    pub closed spec fn cursor_view(&self) -> MaterializationCursor { self.cursor }
-    pub closed spec fn rejected_view(&self) -> Map<CommitHash, bool> { self.rejected@ }
-    pub closed spec fn progress_view(&self) -> Option<InProgress> { self.in_progress }
-    pub open spec fn same(&self, other: &Self) -> bool {
-        self.follow_view().same(&other.follow_view()) && self.cursor_view().same(&other.cursor_view())
-            && self.rejected_view() == other.rejected_view() && same_progress(self.progress_view(), other.progress_view())
-    }
     /// Empty state, following `follow`, before any delivery.
     pub fn new(follow: Follow) -> (out: Self)
         ensures out.follow_view() == follow, out.cursor_view().delivery_view().len() == 0,
@@ -127,11 +110,13 @@ impl Checkpoint {
     { Self { follow, cursor: MaterializationCursor::new(), rejected: BTreeMap::new(), in_progress: None } }
 
     pub fn follow(&self) -> (out: &Follow) ensures *out == self.follow_view(), { &self.follow }
+
     /// Heads of the last **completed** view, not a claim that a partial state
     /// already reflects the entire target. Check [`is_partial`](Self::is_partial)
     /// before using these to label a checkout.
     pub fn heads(&self) -> (out: &[CommitHash]) ensures out@ == self.cursor_view().target_view().heads_view(),
     { self.cursor.view_point().heads() }
+
     pub fn is_partial(&self) -> (out: bool) ensures out == (self.progress_view() is Some), { self.in_progress.is_some() }
 
     /// Build pending progress without changing the currently published checkpoint.
@@ -197,6 +182,7 @@ impl Default for Checkpoint {
             out.cursor_view().target_view().heads_view().len() == 0, out.rejected_view().is_empty(), out.progress_view() is None,
     { Self::new(Follow::Working) }
 }
+
 impl Clone for Checkpoint {
     fn clone(&self) -> (out: Self) ensures out.same(self),
     {
@@ -205,47 +191,8 @@ impl Clone for Checkpoint {
     }
 }
 
-
 broadcast use {vstd::seq::group_seq_lemmas,vstd::seq_lib::group_seq_properties};
-#[cfg(verus_keep_ghost)]
-pub type CheckpointData = (FollowData,CursorData,Map<CommitHash,bool>,ProgressData);
 
-pub(crate) open spec fn framed(cursor:&MaterializationCursor,bytes:Seq<u8>) -> bool {
-    exists|body:Seq<u8>| body.len() <= usize::MAX && cursor.encoding_matches(body)
-        && MaterializationCursor::decode_model(body) == Some(cursor.codec_data())
-        && bytes == vstd::bytes::spec_u64_to_le_bytes(body.len() as u64)+body
-}
-#[verifier::opaque]
-pub(crate) open spec fn parse_frame(bytes:Seq<u8>) -> Option<(CursorData,Seq<u8>)> {
-    if !fits_count(bytes,1) { None }
-    else { match MaterializationCursor::decode_model(bytes.subrange(8,8+prefix_count(bytes))) {
-        None => None, Some(cursor) => Some((cursor,bytes.skip(8+prefix_count(bytes)))),
-    } }
-}
-pub(crate) proof fn frame_roundtrip(cursor:&MaterializationCursor,bytes:Seq<u8>,suffix:Seq<u8>)
-    requires framed(cursor,bytes), (bytes+suffix).len() <= usize::MAX,
-    ensures parse_frame(bytes+suffix) == Some((cursor.codec_data(),suffix)),
-{
-    reveal(parse_frame);
-    let body = choose|body:Seq<u8>| body.len() <= usize::MAX && cursor.encoding_matches(body)
-        && MaterializationCursor::decode_model(body) == Some(cursor.codec_data())
-        && bytes == vstd::bytes::spec_u64_to_le_bytes(body.len() as u64)+body;
-    crate::wire::metadata_encoding::u64_roundtrip(body.len() as u64);
-    assert((bytes+suffix).subrange(8,8+body.len() as int) =~= body);
-    assert((bytes+suffix).skip(8+body.len() as int) =~= suffix);
-}
-pub(crate) proof fn frame_unique(a:&MaterializationCursor,b:&MaterializationCursor,x:Seq<u8>,y:Seq<u8>)
-    requires a.same(b),framed(a,x),framed(b,y),
-    ensures x == y,
-{
-    let bx = choose|body:Seq<u8>| body.len() <= usize::MAX && a.encoding_matches(body)
-        && MaterializationCursor::decode_model(body) == Some(a.codec_data())
-        && x == vstd::bytes::spec_u64_to_le_bytes(body.len() as u64)+body;
-    let by = choose|body:Seq<u8>| body.len() <= usize::MAX && b.encoding_matches(body)
-        && MaterializationCursor::decode_model(body) == Some(b.codec_data())
-        && y == vstd::bytes::spec_u64_to_le_bytes(body.len() as u64)+body;
-    a.encoding_deterministic(b,bx,by);
-}
 fn encode_frame(out:&mut Vec<u8>,cursor:&MaterializationCursor)
     ensures exists|bytes:Seq<u8>| framed(cursor,bytes) && final(out)@ == old(out)@+bytes,
 {
@@ -259,6 +206,7 @@ fn encode_frame(out:&mut Vec<u8>,cursor:&MaterializationCursor)
         assert(out@ == prefix+bytes);
     }
 }
+
 fn decode_frame(r:&mut Reader<'_>) -> (out:Result<MaterializationCursor,Error>)
     ensures match out {
         Ok(cursor) => parse_frame(old(r).unread()) == Some((cursor.codec_data(),final(r).unread())),
@@ -274,53 +222,7 @@ fn decode_frame(r:&mut Reader<'_>) -> (out:Result<MaterializationCursor,Error>)
     MaterializationCursor::from_bytes(body)
 }
 
-pub(crate) open spec fn magic() -> Seq<u8> { seq![83u8,70u8,67u8,80u8,1u8] }
 impl Checkpoint {
-    pub closed spec fn codec_data(&self) -> CheckpointData {
-        (parts::follow_data(&self.follow),self.cursor.codec_data(),self.rejected@,parts::progress_data(&self.in_progress))
-    }
-    pub closed spec fn decode_model(bytes:Seq<u8>) -> Option<CheckpointData> {
-        if bytes.len() < 5 || bytes.take(5) != magic() { None }
-        else { match parts::parse_follow(bytes.skip(5)) {
-            None => None, Some((follow,a)) => match parse_frame(a) {
-                None => None, Some((cursor,b)) => match rejections::parse(b) {
-                    None => None, Some((rejected,c)) => match parts::parse_progress(c) {
-                        None => None, Some((progress,rest)) => if rest.len() == 0 { Some((follow,cursor,rejected,progress)) } else { None },
-                    },
-                },
-            },
-        } }
-    }
-    pub closed spec fn encoding_matches(&self,bytes:Seq<u8>) -> bool {
-        exists|cursor:Seq<u8>,rejected:Seq<u8>,progress:Seq<u8>| framed(&self.cursor,cursor)
-            && rejections::encoded(self.rejected@,rejected) && parts::progress_encoded(&self.in_progress,progress)
-            && bytes == magic()+parts::follow_bytes(&self.follow)+cursor+rejected+progress
-    }
-    pub proof fn same_codec_data(&self,other:&Self)
-        ensures (self.codec_data() == other.codec_data()) == self.same(other),
-    {
-        self.representation(); other.representation();
-        parts::follow_same(&self.follow,&other.follow);
-        self.cursor.same_codec_data(&other.cursor);
-        parts::progress_same(&self.in_progress,&other.in_progress);
-    }
-    pub proof fn encoding_deterministic(&self,other:&Self,first:Seq<u8>,second:Seq<u8>)
-        requires self.same(other), self.encoding_matches(first), other.encoding_matches(second),
-        ensures first == second,
-    {
-        self.representation(); other.representation();
-        let (c1,r1,p1) = choose|c:Seq<u8>,r:Seq<u8>,p:Seq<u8>| framed(&self.cursor,c)
-            && rejections::encoded(self.rejected@,r) && parts::progress_encoded(&self.in_progress,p)
-            && first == magic()+parts::follow_bytes(&self.follow)+c+r+p;
-        let (c2,r2,p2) = choose|c:Seq<u8>,r:Seq<u8>,p:Seq<u8>| framed(&other.cursor,c)
-            && rejections::encoded(other.rejected@,r) && parts::progress_encoded(&other.in_progress,p)
-            && second == magic()+parts::follow_bytes(&other.follow)+c+r+p;
-        parts::follow_same(&self.follow,&other.follow);
-        frame_unique(&self.cursor,&other.cursor,c1,c2);
-        rejections::encoding_unique(self.rejected@,r1,r2);
-        parts::progress_unique(&self.in_progress,&other.in_progress,p1,p2);
-    }
-
     /// A deterministic, versioned encoding. Permission maps and rejected sets
     /// are encoded in sorted key order, independent of map insertion order.
     pub fn to_bytes(&self) -> (out:Vec<u8>)
@@ -362,6 +264,7 @@ impl Checkpoint {
     {
         match Self::decode(bytes) { Ok(c) => Ok(c), Err(_) => Err(Error::Malformed("materialization checkpoint")) }
     }
+
     fn decode(bytes:&[u8]) -> (out:Result<Self,Error>)
         ensures match out {
             Ok(checkpoint) => Self::decode_model(bytes@) == Some(checkpoint.codec_data()),
@@ -380,6 +283,7 @@ impl Checkpoint {
         Ok(Self { follow,cursor,rejected,in_progress })
     }
 }
+
 } // verus!
 
 #[cfg(test)]

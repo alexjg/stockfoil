@@ -37,6 +37,7 @@ use std::sync::Arc;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use {
     crate::{
         history::export_item::ExportItem,
@@ -48,6 +49,13 @@ use {
     },
     vstd::prelude::*,
 };
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/mod.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::reconstructed_item;
 
 verus! {
 
@@ -81,12 +89,6 @@ impl<B: Bind + ?Sized> StagedBind for Unstaged<'_, B> {
     fn release(&mut self, _: Option<u64>) {}
 }
 
-impl<B: Bind + ?Sized> Unstaged<'_, B> {
-    proof fn untracked_facts(&self)
-        ensures self.valid(), self.storage() is None,
-    {}
-}
-
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, Clone, PartialEq, Eq))]
 pub struct ExportedItem {
     pub id: ItemId,
@@ -108,10 +110,6 @@ pub(crate) enum ExportError {
     Slot(Error),
     // The native API preserves its existing width-overflow panic.
     Header(Error),
-}
-
-pub(crate) open spec fn reconstructed_item(item: &ExportedItem) -> ExportItem {
-    ExportItem { meta: item.meta, members: item.members }
 }
 
 /// Everything about one document except its bytes.
@@ -137,18 +135,6 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    // ---- construction and representation ----
-
-    pub closed spec fn is_new_for(&self, format: FormatId, author: Author) -> bool {
-        &&& self.history.empty() && self.history.draft_admission_ready() && self.history.drafts_indexed()
-        &&& self.author == author && self.policy_epoch == 0
-        &&& self.permissions.authors() == Map::<Author, WritePermission>::empty().insert(author, WritePermission::Unbounded)
-        &&& self.permissions.fallback() is Denied
-        &&& self.options.format == format && self.options.limits.max_members == 1_048_576
-        &&& self.options.limits.max_parents == 4_194_304 && self.options.limits.max_header_bytes == 64_194_304
-        &&& self.queue.valid() && self.queue.len_view() == 0
-    }
-
     /// Empty history, granting only the local author unbounded participation.
     pub fn new(format: FormatId, author: Author) -> (out: Self)
         ensures out.is_new_for(format, author),
@@ -159,38 +145,12 @@ impl Ledger {
             policy_epoch: 0, queue: Queue::new() }
     }
 
-    pub(crate) proof fn new_queue_facts(&self, format: FormatId, author: Author)
-        requires self.is_new_for(format, author),
-        ensures self.history.empty(), self.options.format == format,
-            self.queue.valid(), self.queue.len_view() == 0,
-            self.history.draft_admission_ready(), self.history.drafts_indexed(), self.author == author,
-    {}
-
-    pub(crate) proof fn representation(&self)
-        ensures self.history_view() == self.history, self.permissions_view() == self.permissions,
-    {}
-    pub closed spec fn history_view(&self) -> History { self.history }
-    pub closed spec fn permissions_view(&self) -> WritePermissions { self.permissions }
-    pub closed spec fn author_view(&self) -> Author { self.author }
-    pub(crate) proof fn author_facts(&self) ensures self.author_view() == self.author, {}
-
     pub fn history(&self) -> (out: &History) ensures *out == self.history_view(), { &self.history }
+
     pub fn permissions(&self) -> (out: &WritePermissions) ensures *out == self.permissions_view(), { &self.permissions }
+
     pub fn author(&self) -> (out:Author) ensures out == self.author_view(), { self.author }
 
-    // ---- policy and views ----
-
-    pub closed spec fn policy_update_fits(&self, permissions: &WritePermissions) -> bool {
-        self.permissions.same(permissions) || self.policy_epoch < u64::MAX
-    }
-    pub closed spec fn policy_update(&self, before: &Self, permissions: &WritePermissions) -> bool {
-        if before.permissions.same(permissions) { *self == *before }
-        else {
-            self.permissions == *permissions && self.policy_epoch == before.policy_epoch + 1
-                && self.history == before.history && self.options == before.options
-                && self.author == before.author && self.queue == before.queue
-        }
-    }
     /// Local policy, not exported. Materializations observe it on their next plan.
     pub fn set_permissions(&mut self, permissions: WritePermissions)
         requires old(self).policy_update_fits(&permissions),
@@ -208,19 +168,6 @@ impl Ledger {
                 self.history_view().causal_from(out.heads_view()) == self.history_view().admitted_hashes(),
     { self.history.follow_view(follow, &self.permissions) }
 
-    // ---- metadata and causal queries ----
-
-    pub closed spec fn author_at(&self,hash:CommitHash) -> Option<Author> {
-        if self.history_view().known(hash) { Some(self.history_view().event_author(hash)) } else { None }
-    }
-    pub closed spec fn parents_at(&self,hash:CommitHash) -> Option<Seq<CommitHash>> {
-        if self.history_view().known(hash) { Some(self.history_view().event_parents(hash)) } else { None }
-    }
-    pub(crate) proof fn metadata_facts(&self,hash:CommitHash)
-        ensures self.author_at(hash) == if self.history_view().known(hash) { Some(self.history_view().event_author(hash)) } else { None },
-            self.parents_at(hash) == if self.history_view().known(hash) { Some(self.history_view().event_parents(hash)) } else { None },
-    {}
-
     pub fn author_of(&self, hash:&CommitHash) -> (out:Option<Author>)
         ensures out == self.author_at(*hash),
     {
@@ -229,6 +176,7 @@ impl Ledger {
         let node = &self.history.topology.nodes()[idx.index()];
         Some(self.history.topology.chain_authors()[node.chain as usize])
     }
+
     /// Ordered parents, preserving order and repeated entries.
     pub fn parents(&self, hash:&CommitHash) -> (out:Option<Vec<CommitHash>>)
         ensures match out { None => self.parents_at(*hash) is None,
@@ -239,6 +187,7 @@ impl Ledger {
         let (_,parents) = self.history.event_metadata(hash);
         Some(parents)
     }
+
     pub fn ancestry(&self, heads:&[CommitHash]) -> (out:Result<Ancestry,Error>)
         ensures match out {
             Err(e) => e matches Error::UnknownCommit(h) && heads@.contains(h) && !self.history_view().known(h),
@@ -248,6 +197,7 @@ impl Ledger {
                 && saved.authorized() == self.history_view().authorized_from(heads@,&self.permissions_view()),
         },
     { self.history().ancestry(heads,self.permissions()) }
+
     pub fn commits_since(&self, heads:&[CommitHash]) -> (out:Result<Commits<'_>,Error>)
         ensures match out {
             Err(e) => e matches Error::UnknownCommit(h) && heads@.contains(h) && !self.history_view().known(h),
@@ -257,15 +207,6 @@ impl Ledger {
         },
     { self.history().commits_since(heads) }
 
-    // ---- local commit preparation and draft publication ----
-
-    pub(crate) open spec fn selected_parents(&self,requested:Option<Vec<CommitHash>>,parents:Seq<CommitHash>) -> bool {
-        match requested {
-            Some(given) => parents == given@,
-            None => parents.to_set() == self.history_view().delivered_heads_set()
-                && parents.no_duplicates() && vstd::std_specs::btree::increasing_seq(parents),
-        }
-    }
     pub(crate) fn prepare_metadata(&self,requested:Option<Vec<CommitHash>>) -> (out:Result<CommitMetadata,Error>)
         ensures match out {
             Ok(metadata) => metadata.author_view() == self.author_view() && self.selected_parents(requested,metadata.parents_view())
@@ -290,48 +231,11 @@ impl Ledger {
         self.history.prepare_metadata(self.author(),parents)
     }
 
-    pub closed spec fn builder_outcome(&self,parents:Option<Vec<CommitHash>>,out:Result<CommitBuilder,Error>) -> bool {
-        match out {
-            Ok(builder) => builder.author_view() == self.author_view() && builder.payload_view().len() == 0
-                && self.selected_parents(parents,builder.parents_view())
-                && forall|i:int| 0 <= i < builder.parents_view().len() ==> self.history_view().known(builder.parents_view()[i]),
-            Err(e) => parents matches Some(ps) && self.history_view().preparation_error(ps@,e),
-        }
-    }
-    pub(crate) proof fn builder_facts(&self,parents:Option<Vec<CommitHash>>,out:Result<CommitBuilder,Error>)
-        requires self.builder_outcome(parents,out),
-        ensures match out {
-            Ok(builder) => builder.author_view() == self.author_view() && builder.payload_view().len() == 0
-                && self.selected_parents(parents,builder.parents_view())
-                && forall|i:int| 0 <= i < builder.parents_view().len() ==> self.history_view().known(builder.parents_view()[i]),
-            Err(e) => parents matches Some(ps) && self.history_view().preparation_error(ps@,e),
-        },
-    {}
     /// Feed canonical bytes to this builder and your storage in any chunking.
     pub fn begin_commit(&self,parents:Option<Vec<CommitHash>>) -> (out:Result<CommitBuilder,Error>)
         ensures self.builder_outcome(parents,out),
     { Ok(CommitBuilder::new(self.prepare_metadata(parents)?)) }
 
-    pub closed spec fn commit_outcome(&self,before:&Self,prepared:&Prepared,payload:PayloadId,out:Result<Draft,Error>) -> bool {
-        self.commit_details(before,prepared,payload,out)
-    }
-    pub(crate) open spec fn commit_details(&self,before:&Self,prepared:&Prepared,payload:PayloadId,out:Result<Draft,Error>) -> bool {
-        self.author == before.author && self.options == before.options && self.permissions == before.permissions
-            && self.policy_epoch == before.policy_epoch && self.queue == before.queue
-            && if prepared.author != before.author {
-                *self == *before && out == Err(Error::Protocol("prepared commit has a different local author"))
-            } else {
-                exists|published:Result<Delivered,Error>| self.history.publish_outcome(&before.history,prepared,payload,published)
-                    && match published {
-                        Err(e) => out == Err(e),
-                        Ok(_) => out matches Ok(draft) && draft.hash == prepared.hash && draft.author == prepared.author && draft.parents@ == prepared.parents@,
-                    }
-            }
-    }
-    pub(crate) proof fn commit_facts(&self,before:&Self,prepared:&Prepared,payload:PayloadId,out:Result<Draft,Error>)
-        requires self.commit_outcome(before,prepared,payload,out),
-        ensures self.commit_details(before,prepared,payload,out),
-    {}
     /// Deliver a local draft. Unsigned drafts are not durable: persist a local
     /// journal if signing may be delayed across a restart. Duplicate hashes keep
     /// stored metadata; the returned Draft describes the supplied Prepared value.
@@ -351,14 +255,6 @@ impl Ledger {
         proof { self.representation(); before.representation(); self.history.publish_facts(&before.history,&prepared,payload,result); }
         match result { Ok(_) => Ok(draft), Err(e) => Err(e) }
     }
-
-    // ---- receiving and admission ----
-
-    pub closed spec fn receive_options_view(&self) -> ReceiveOptions { self.options }
-
-    pub(crate) proof fn receive_options_facts(&self)
-        ensures self.receive_options_view() == self.options,
-    {}
 
     /// Clone the defaults to tune read/decode buffers and work quantum.
     pub fn receive_options(&self) -> (out: ReceiveOptions)
@@ -401,34 +297,6 @@ impl Ledger {
         })
     }
 
-    /// Normal-return proof premises on the actual receiver. The work reserve
-    /// is for its queued offers and this operation, not the receiver's default
-    /// limits (a caller can choose different limits for an individual offer).
-    pub(crate) closed spec fn public_ingress_ready(&self, op: &Admission, budget: DrainBudget) -> bool {
-        ledger_admit::ingress_ready(&self.queue,&self.history,op,budget)
-    }
-
-    pub(crate) proof fn establish_public_ingress(&self, op: &Admission, budget: DrainBudget)
-        requires ledger_admit::ingress_ready(&self.queue,&self.history,op,budget),
-        ensures self.public_ingress_ready(op,budget),
-    {}
-
-    pub(crate) closed spec fn public_admit_outcome(&self, before: &Self, op: Admission,
-        result: Result<Received,Error>, budget: DrainBudget) -> bool
-    {
-        &&& self.author == before.author && self.options == before.options
-        &&& self.permissions == before.permissions && self.policy_epoch == before.policy_epoch
-        &&& ledger_admit::admission_outcome(&before.history,&before.queue,&self.history,&self.queue,op,result,budget)
-    }
-
-    pub(crate) proof fn public_admit_facts(&self, before: &Self, op: Admission, result: Result<Received,Error>, budget: DrainBudget)
-        requires self.public_admit_outcome(before,op,result,budget),
-        ensures ledger_admit::admission_outcome(&before.history,&before.queue,&self.history,&self.queue,op,result,budget),
-            self.receive_options_view() == before.receive_options_view(),
-            self.author == before.author && self.options == before.options
-                && self.permissions == before.permissions && self.policy_epoch == before.policy_epoch,
-    {}
-
     /// Checked body of the public Ledger admission adapter. The native
     /// wrapper forwards its operation and callback without inspecting them.
     #[verifier::spinoff_prover]
@@ -457,51 +325,6 @@ impl Ledger {
     {
         proof { self.representation(); }
         self.history.export(cursor)
-    }
-
-    /// Reconstructible slot with the wire writer's structural and count
-    /// bounds. Foreign plans and out-of-range slots need no header premise.
-    pub(crate) closed spec fn export_slot_ready(&self, plan: &ExportPlan, i: usize) -> bool {
-        &&& self.history.export_item_ready(plan,i)
-        &&& forall|item:ExportItem| self.history.export_item_outcome(plan,i,Ok(item)) ==>
-            wire_header_encode::encodable(&*item.meta)
-    }
-
-    pub(crate) proof fn establish_export_slot_ready(&self, plan: &ExportPlan, i: usize)
-        requires self.history_view().export_item_ready(plan,i),
-            forall|item:ExportItem| self.history_view().export_item_outcome(plan,i,Ok(item)) ==>
-                wire_header_encode::encodable(&*item.meta),
-        ensures self.export_slot_ready(plan,i),
-    { self.representation(); }
-
-    pub(crate) closed spec fn prepared_export_outcome(&self, plan: &ExportPlan, i: usize,
-        result: Result<PreparedExport,ExportError>) -> bool
-    {
-        match result {
-            Ok(export) => {
-                let item = &export.item;
-                &&& self.history.export_item_outcome(plan,i,Ok(reconstructed_item(item)))
-                &&& same_item(item.id,item.meta.id)
-                &&& item.checkpoints@ == checkpoint_hashes(item.meta.id,item.members@)
-                &&& wire_header_encode::header_contents(&*item.meta,self.options.format.bytes_view(),item.header@,
-                    export.header_payload_length)
-            },
-            Err(ExportError::Slot(error)) => self.history.export_item_outcome(plan,i,Err(error)),
-            Err(ExportError::Header(error)) => error == wire_header_encode::width_error()
-                && exists|item:ExportItem| self.history.export_item_outcome(plan,i,Ok(item)),
-        }
-    }
-
-    pub(crate) proof fn prepared_export_facts(&self, plan: &ExportPlan, i: usize, export: &PreparedExport)
-        requires self.prepared_export_outcome(plan,i,Ok(*export)),
-        ensures self.history_view().export_item_outcome(plan,i,Ok(reconstructed_item(&export.item))),
-            same_item(export.item.id,export.item.meta.id),
-            export.item.checkpoints@ == checkpoint_hashes(export.item.meta.id,export.item.members@),
-            wire_header_encode::header_contents(&*export.item.meta,self.receive_options_view().format.bytes_view(),
-                export.item.header@,export.header_payload_length),
-    {
-        self.representation();
-        self.receive_options_facts();
     }
 
     #[verifier::spinoff_prover]

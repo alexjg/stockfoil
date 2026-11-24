@@ -7,13 +7,24 @@ use crate::{
     meta::{BundleMeta, Limits},
 };
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use crate::{admission::verifier_evidence::meta_value, verifier_stream_refinement as stream};
 use std::sync::Arc;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/body.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::extend_decoded_prefix;
+
 verus! {
+
 /// Decoder progress, as defined by the application codec contract.
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum DecodeStatus {
@@ -26,12 +37,16 @@ pub enum DecodeStatus {
     /// All members have ended. No body bytes may remain.
     Finished,
 }
+
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub(crate) enum BodyProgress {Body,Verify,Complete}
+
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub(crate) enum BodyRequest {Continue,Read(bool),Decode}
+
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 enum Phase {Body,Verify,Complete,Failed}
+
 pub(crate) struct AdmissionBody {
     phase: Phase,
     verifier: Option<Verifier>,
@@ -48,105 +63,8 @@ pub(crate) struct AdmissionBody {
     #[cfg(verus_keep_ghost)] decoded: Ghost<Seq<Seq<u8>>>,
     #[cfg(verus_keep_ghost)] current: Ghost<Seq<u8>>,
 }
-/// Accepted decoder bytes include a queued EndMember even before the
-/// verifier has had a work quantum to hash it and process the boundary.
-pub(crate) open spec fn extend_decoded_prefix(prefix: (Seq<Seq<u8>>, Seq<u8>), output: Seq<u8>, status: DecodeStatus)
-    -> (Seq<Seq<u8>>, Seq<u8>)
-{
-    if status == DecodeStatus::EndMember { (prefix.0.push(prefix.1 + output), Seq::empty()) }
-    else { (prefix.0, prefix.1 + output) }
-}
 
 impl AdmissionBody {
-    pub(crate) closed spec fn count(&self) -> u64 {self.hashed}
-    pub(crate) closed spec fn finished_view(&self) -> bool {self.finished}
-    pub(crate) closed spec fn verified_view(&self) -> Option<Arc<Verified>> {self.verified}
-    pub(crate) closed spec fn metadata(&self) -> BundleMeta {self.source@}
-    pub(crate) closed spec fn decoded_members(&self) -> Seq<Seq<u8>> {self.decoded@}
-    pub(crate) closed spec fn received_current(&self) -> Seq<u8> {self.current@}
-    pub(crate) open spec fn accepted_prefix(&self) -> (Seq<Seq<u8>>, Seq<u8>) {
-        extend_decoded_prefix((self.decoded_members(), self.received_current()), Seq::empty(),
-            if self.pending_view() == Some(DecodeStatus::EndMember) { DecodeStatus::EndMember } else { DecodeStatus::Working })
-    }
-    pub(crate) closed spec fn is_failed(&self) -> bool {self.phase == Phase::Failed}
-    pub(crate) closed spec fn body_active(&self) -> bool {self.phase == Phase::Body}
-    pub(crate) closed spec fn last_error(&self) -> Option<Error> {self.error}
-    pub(crate) closed spec fn decode_error(&self,offered: usize,capacity: usize,consumed: usize,output: Seq<u8>,status: DecodeStatus) -> Option<&'static str> {
-        if !self.ready() {Some("decoded reply before body is ready")}
-        else if consumed > offered {Some("decoder consumed more than offered")}
-        else if output.len() > capacity {Some("decoder output exceeds capacity")}
-        else if status == DecodeStatus::NeedInput && consumed != offered {Some("NeedInput without consuming all input")}
-        else if status == DecodeStatus::Working && consumed == 0 && output.len() == 0 {Some("decoder made no progress")}
-        else {None}
-    }
-    pub(crate) closed spec fn verifying(&self) -> bool {self.phase == Phase::Verify}
-    pub(crate) closed spec fn complete(&self) -> bool {self.phase == Phase::Complete}
-    pub(crate) closed spec fn pending_view(&self) -> Option<DecodeStatus> {self.pending}
-    pub(crate) closed spec fn finish_event(&self) -> bool {self.finished || self.pending == Some(DecodeStatus::Finished)}
-    pub(crate) closed spec fn verification_remaining(&self) -> int {
-        match self.verifier {Some(v) => if self.phase == Phase::Verify {v.remaining()+1} else {0},None => 0}
-    }
-    pub(crate) proof fn progress_bound(&self)
-        requires self.coherent(),
-        ensures self.queued() >= 0,self.verification_remaining() >= 0,self.verifying() ==> self.verification_remaining() > 0,
-    {
-        if let Some(v)=&self.verifier {if self.verifying() {v.progress_bound();}}
-    }
-    pub(crate) closed spec fn last_view(&self) -> Option<DecodeStatus> {self.last}
-    pub(crate) closed spec fn offered_eof_view(&self) -> bool {self.offered_eof}
-    pub(crate) closed spec fn request_choice(&self,input_remaining: usize,eof: bool) -> Result<BodyRequest,&'static str> {
-        if self.phase != Phase::Body || self.queued() > 0 {Ok(BodyRequest::Continue)}
-        else if self.finished {Ok(BodyRequest::Read(false))}
-        else {
-            let need=(self.last is None || self.last == Some(DecodeStatus::NeedInput)) && input_remaining == 0;
-            if need && !eof {Ok(BodyRequest::Read(true))}
-            else if need && self.offered_eof && self.last is Some {Err("decoder needs input after the end of the body")}
-            else {Ok(BodyRequest::Decode)}
-        }
-    }
-    pub(crate) closed spec fn queued(&self) -> int {
-        self.canonical.len()-self.start+if self.pending is Some {1int} else {0int}
-    }
-    pub(crate) closed spec fn boundary_effect(&self,after: &Self) -> bool {
-        if self.pending == Some(DecodeStatus::EndMember) && after.queued() == 0 {
-            after.decoded@ == self.decoded@.push(self.current@) && after.current@.len() == 0
-        } else {after.decoded@ == self.decoded@ && after.current@ == self.current@}
-    }
-    pub(crate) closed spec fn ready(&self) -> bool {
-        self.phase == Phase::Body && self.start == self.canonical.len() && self.pending is None && !self.finished
-    }
-    pub(crate) closed spec fn coherent(&self) -> bool {
-        &&& self.start <= self.canonical.len()
-        &&& match self.phase {
-            Phase::Body => self.error is None && self.verified is None && match self.verifier {
-                Some(v) => v.coherent() && v.members_open() && v.metadata() == self.metadata()
-                    && v.canonical_members() == self.decoded@ && v.discarded_bytes() == 0 && v.charged() == self.hashed
-                    && v.current_bytes()+self.canonical@.subrange(self.start as int,self.canonical.len() as int) == self.current@
-                    && (self.pending is None ==> self.start == self.canonical.len())
-                    && (self.finished ==> self.pending is None && self.start == self.canonical.len()),
-                None => false,
-            },
-            Phase::Verify => self.error is None && self.verified is None && self.finished && self.pending is None
-                && self.canonical.len() == 0 && self.start == 0 && self.current@.len() == 0 && match self.verifier {
-                    Some(v) => v.coherent() && v.metadata() == self.metadata() && v.canonical_members() == self.decoded@
-                        && self.decoded@.len() == self.metadata().members.len() && v.current_bytes().len() == 0 && v.charged() == self.hashed && v.discarded_bytes() == 0,
-                    None => false,
-                },
-            Phase::Complete => self.error is None && self.verifier is None && self.finished
-                && self.pending is None && self.current@.len() == 0 && self.hashed == stream::bytes(self.decoded@) && match self.verified {
-                Some(value) => stream::completed(&*value,self.metadata(),self.decoded@),None => false,
-            },
-            Phase::Failed => self.error is Some && self.verifier is None && self.verified is None,
-        }
-    }
-    pub(crate) proof fn protocol_facts(&self)
-        requires self.coherent(),
-        ensures self.body_active() || self.verifying() || self.complete() || self.is_failed(),
-            self.ready() ==> self.body_active(),
-            self.verifying() || self.complete() ==> !self.body_active() && !self.is_failed() && self.finished_view(),
-            self.complete() ==> self.accepted_prefix() == (self.decoded_members(), Seq::<u8>::empty()),
-            self.is_failed() ==> !self.body_active() && !self.verifying() && !self.complete(),
-    {}
     pub(crate) fn abort(&mut self,error: Error)
         requires old(self).coherent(),
         ensures final(self).coherent() && final(self).is_failed(),final(self).metadata() == old(self).metadata(),
@@ -154,6 +72,7 @@ impl AdmissionBody {
     {
         if !matches!(self.phase,Phase::Failed) {self.fail(error);}
     }
+
     pub(crate) fn new(meta: Arc<BundleMeta>,limits: &Limits) -> (out: Result<Self,Error>)
         ensures (out is Ok) == crate::verifier_structure_refinement::header_valid(*meta,*limits),
             match out {Ok(body) => body.coherent() && body.ready() && body.body_active() && !body.finished_view() && body.metadata() == *meta && body.decoded_members().len() == 0 && body.received_current().len() == 0 && body.count() == 0 && body.accepted_prefix() == (Seq::<Seq<u8>>::empty(), Seq::<u8>::empty()),Err(_) => true},
@@ -168,11 +87,16 @@ impl AdmissionBody {
         assert(out.coherent());
         Ok(out)
     }
+
     pub(crate) fn canonical_count(&self) -> (out: u64) ensures out == self.count(), {self.hashed}
+
     pub(crate) fn is_verifying(&self) -> (out: bool) ensures out == self.verifying(), {matches!(self.phase,Phase::Verify)}
+
     pub(crate) fn has_pending(&self) -> (out: bool) requires self.coherent(), ensures out == (self.queued() > 0),
     {self.start < self.canonical.len() || self.pending.is_some()}
+
     pub(crate) fn finished(&self) -> (out: bool) ensures out == self.finished_view(), {self.finished}
+
     fn fail(&mut self,error: Error)
         requires old(self).start <= old(self).canonical.len(),
         ensures final(self).coherent() && final(self).is_failed(),final(self).metadata() == old(self).metadata(),
@@ -180,6 +104,7 @@ impl AdmissionBody {
     {
         self.phase=Phase::Failed;self.verifier=None;self.verified=None;self.error=Some(error);
     }
+
     pub(crate) fn verified(&self) -> (out: Option<&Arc<Verified>>)
         ensures (out is Some) == (self.verified_view() is Some),
             self.coherent() ==> ((out is Some) == self.complete()),
@@ -227,6 +152,7 @@ impl AdmissionBody {
         assert(self.coherent());
         Ok(())
     }
+
     /// Terminal normalization is real code, not a caller-enforced error gate.
     pub(crate) fn step(&mut self,input_remaining: usize,eof: bool,budget: usize) -> (out: Result<BodyProgress,&Error>)
         requires old(self).coherent(),old(self).verifying() ==> Verifier::headroom(old(self).metadata()),
@@ -263,6 +189,7 @@ impl AdmissionBody {
             Err(error) => {self.fail(error);Err(self.error.as_ref().unwrap())},
         }
     }
+
     #[verifier::spinoff_prover]
     #[verifier::rlimit(70)]
     fn step_inner(&mut self,input_remaining: usize,eof: bool,budget: usize) -> (out: Result<BodyProgress,Error>)
@@ -351,6 +278,7 @@ impl AdmissionBody {
             Phase::Failed => {assert(false);Err(Error::Protocol("unreachable failed body"))},
         }
     }
+
     /// Real body-request policy. It cannot issue Decode while canonical output
     /// or a boundary is pending, and EOF NeedInput failure is terminal here.
     pub(crate) fn request(&mut self,input_remaining: usize,eof: bool) -> (out: Result<BodyRequest,&Error>)
@@ -381,6 +309,7 @@ impl AdmissionBody {
         Ok(BodyRequest::Decode)
     }
 }
+
 } // verus!
 
 #[cfg(test)]

@@ -3,20 +3,22 @@ use crate::{
     author::Author, history::clock::NodeIdx, history::storage::Node, history::tree::Clock,
 };
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use crate::{history::difference::tables_view, history::storage};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
 
-verus! {
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/chain_selection.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::direct_candidate;
 
-pub(crate) open spec fn direct_candidate<H, P, C>(nodes: Seq<Node<H, P, C>>, tips: Seq<NodeIdx>,
-    owners: Seq<Author>, parents: Seq<NodeIdx>, author: Author, chain: u32) -> bool {
-    chain < tips.len() && chain < owners.len() && owners[chain as int] == author
-        && exists|i: int| 0 <= i < parents.len() && parents[i]@ < nodes.len()
-            && nodes[parents[i]@ as int].chain == chain && tips[chain as int] == parents[i]
-}
+verus! {
 
 /// Choose the lowest eligible chain ID, independently of parent ordering.
 pub(crate) fn direct<H, P, C>(nodes: &[Node<H, P, C>], tips: &[NodeIdx], owners: &[Author],

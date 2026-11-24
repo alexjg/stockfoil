@@ -9,8 +9,10 @@ use crate::{
     meta::MemberShape,
 };
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use crate::{admission::coverage_run::cost_prefix, meta::links_valid};
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use crate::{
     coverage_certificate as cert, coverage_output_refinement as model,
     coverage_semantics as meaning,
@@ -18,8 +20,18 @@ use crate::{
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/coverage_output.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::projection;
+
 verus! {
+
 impl Coverage {
     /// Pending: no mutation. Completed: sort and consume the existing IDs.
     /// Repeated completed calls return Some(empty), preserving the native API.
@@ -94,10 +106,6 @@ pub(crate) fn cover(members: &[MemberShape],evidence: &[Evidence]) -> (out: Resu
     }
 }
 
-pub(crate) open spec fn projection(hashes: Seq<CommitHash>,evidence: Seq<Evidence>,rows: Seq<usize>) -> Seq<SignatureEvidence> {
-    rows.map(|i: int,r: usize| SignatureEvidence {author:evidence[r as int].author,
-        commit:hashes[evidence[r as int].member as int],signature:evidence[r as int].signature})
-}
 /// Actual retained remote-publication projection, in exact selected row order.
 pub(crate) fn select_signatures(hashes: &[CommitHash],evidence: &[Evidence],rows: &[usize]) -> (out: Vec<SignatureEvidence>)
     requires forall|i: int| #![trigger rows[i]] 0 <= i < rows.len() ==> rows[i] < evidence.len() && evidence[rows[i] as int].member < hashes.len(),
@@ -117,6 +125,7 @@ pub(crate) fn select_signatures(hashes: &[CommitHash],evidence: &[Evidence],rows
     assert(rows@.take(i as int) =~= rows@);
     out
 }
+
 } // verus!
 
 #[cfg(test)]

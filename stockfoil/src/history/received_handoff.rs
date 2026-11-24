@@ -8,9 +8,15 @@ use crate::{
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/received_handoff.rs"]
+pub(crate) mod verus_proofs;
+
 verus! {
+
 /// The host's actual Bound reply length check and owned payload-ID copy.
 pub(crate) fn bind_payloads(ids: &[PayloadId], members: usize) -> (out: Result<Vec<PayloadId>,Error>)
     ensures (out is Ok) == (ids.len() == members),
@@ -32,9 +38,6 @@ pub(crate) fn bind_payloads(ids: &[PayloadId], members: usize) -> (out: Result<V
 }
 
 impl History {
-    pub(crate) open spec fn payload_slots(&self, hashes: Seq<CommitHash>, ids: Seq<PayloadId>) -> bool {
-        forall|i: int| 0 <= i < hashes.len() && !self.known(hashes[i]) ==> i < ids.len()
-    }
     /// True exactly when readiness needs a Bind request. Existing members never
     /// require a slot, including members delivered by another in-flight receive.
     pub(crate) fn has_undelivered(&self, hashes: &[CommitHash]) -> (out: bool)
@@ -52,6 +55,7 @@ impl History {
         }
         false
     }
+
     fn check_payload_slots(&self, hashes: &[CommitHash], ids: &[PayloadId]) -> (out: Result<(),Error>)
         ensures (out is Ok) == self.payload_slots(hashes@,ids@),
             out is Err ==> out->Err_0 == Error::Protocol("wrong number of payload IDs"),
@@ -69,10 +73,6 @@ impl History {
             i += 1;
         }
         Ok(())
-    }
-    pub(crate) open spec fn handoff_ready(&self, hashes: Seq<CommitHash>, shapes: Seq<MemberShape>, ids: Seq<PayloadId>) -> bool {
-        self.received_matches(hashes,shapes) && self.payload_slots(hashes,ids)
-            && received_dependencies::external_refs(shapes).subset_of(self.admitted_hashes())
     }
 
     /// Read-only defensive checks establish the member loop's unique/external/
@@ -116,6 +116,7 @@ impl History {
         Ok(delivered)
     }
 }
+
 } // verus!
 
 #[cfg(test)]

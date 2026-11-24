@@ -3,7 +3,15 @@ use crate::{commit_hash::CommitHash, error::Error, materialize::events::Counts};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/progress.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub use verus_proofs::{Totals, sum};
 
 verus! {
 
@@ -20,43 +28,7 @@ pub struct Progress {
     pub rebuilt: bool,
 }
 
-#[cfg(verus_keep_ghost)]
-pub struct Totals {
-    pub delivered: nat,
-    pub activated: nat,
-    pub retracted: nat,
-    pub rejected: nat,
-    pub rebuilt: bool,
-}
-#[cfg(verus_keep_ghost)]
-impl Totals {
-    pub open spec fn zero() -> Self {
-        Self { delivered:0, activated:0, retracted:0, rejected:0, rebuilt:false }
-    }
-    pub open spec fn plus(self, counts:Counts) -> Self {
-        Self { delivered:(self.delivered + counts.delivered) as nat, activated:(self.activated + counts.activated) as nat,
-            retracted:(self.retracted + counts.retracted) as nat, rejected:(self.rejected + counts.rejected) as nat,
-            rebuilt:self.rebuilt || counts.rebuilt }
-    }
-    pub open spec fn fits(self) -> bool {
-        self.delivered <= usize::MAX && self.activated <= usize::MAX && self.retracted <= usize::MAX && self.rejected <= usize::MAX
-    }
-}
-
-pub open spec fn sum(counts:Seq<Counts>) -> Totals
-    decreases counts.len(),
-{
-    if counts.len() == 0 { Totals::zero() } else { sum(counts.drop_last()).plus(counts.last()) }
-}
-
 impl Progress {
-    pub open spec fn totals(&self) -> Totals {
-        Totals { delivered:self.delivered as nat, activated:self.activated as nat, retracted:self.retracted as nat,
-            rejected:self.rejected as nat, rebuilt:self.rebuilt }
-    }
-    pub open spec fn same(&self, other:&Self) -> bool {
-        self.heads_before@ == other.heads_before@ && self.heads_after@ == other.heads_after@ && self.totals() == other.totals()
-    }
     /// Whether the report contains any event activity or a rebuild.
     /// A checkpoint-only update can still return false.
     pub fn changed(&self) -> (out:bool)
@@ -100,6 +72,7 @@ impl Default for Progress {
         Self { heads_before:Vec::new(), heads_after:Vec::new(), delivered:0, activated:0, retracted:0, rejected:0, rebuilt:false }
     }
 }
+
 impl Clone for Progress {
     fn clone(&self) -> (out:Self) ensures out.same(self),
     {

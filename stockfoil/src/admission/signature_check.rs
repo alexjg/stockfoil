@@ -1,6 +1,7 @@
 //! Checked Stockfoil Ed25519 invocation: original author, raw 32-byte commit hash
 //! and the offered 64-byte signature, with exact library error classification.
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use crate::trusted::ed25519_boundary::{valid_public_key, valid_signature};
 use crate::{
     author::Author, commit_hash::CommitHash, error::Error, history::data::Signature,
@@ -9,12 +10,18 @@ use crate::{
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/signature_check.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::accepted;
+
 verus! {
-pub(crate) open spec fn accepted(author: Author, hash: CommitHash, signature: Signature) -> bool {
-    valid_public_key(author.0) && valid_signature(author.0,hash.0@,signature.0)
-}
+
 pub(crate) fn verify_signature(author: &Author, hash: &CommitHash, signature: &Signature) -> (out: Result<(),Error>)
     ensures (out is Ok) == accepted(*author,*hash,*signature),
         match out {
@@ -36,6 +43,7 @@ pub(crate) fn verify_signature(author: &Author, hash: &CommitHash, signature: &S
     }
     Ok(())
 }
+
 } // verus!
 
 #[cfg(test)]

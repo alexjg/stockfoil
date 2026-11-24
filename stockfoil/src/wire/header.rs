@@ -1,6 +1,5 @@
 //! Actual untrusted wire-header reconstruction. Parsed metadata is not an
 //! authenticated bundle; the separate Verifier and publication gates still apply.
-use crate::wire::header_model::Cursor;
 use crate::{
     admission::signature_rows::Evidence,
     author::Author,
@@ -15,31 +14,54 @@ use std::{cmp::Ordering, collections::BTreeSet};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use {crate::wire::header_model as hm, vstd::prelude::*};
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/header.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::{
+    author_keys, member_data, metadata, metadata_agreement, metadata_agrees, metadata_facts,
+    row_data,
+};
+
 verus! {
+
 broadcast use {vstd::seq::group_seq_lemmas,vstd::seq_lib::group_seq_properties};
-pub(crate) open spec fn author_keys(values: Seq<Author>) -> Seq<CommitHash> {values.map(|i: int,a: Author| CommitHash(a.0))}
+
+#[derive(Clone,Copy)]
+#[cfg_attr(not(verus_keep_ghost),derive(Debug))]
+pub(crate) struct Cursor {pub kind: usize,pub internal: usize,pub external: usize}
+
 fn malformed<T>() -> (out: Result<T,Error>) ensures out == Err(hm::malformed()),
 {Err(Error::Malformed("invalid wire v1 header"))}
+
 pub(crate) fn bound(n: usize,max: usize,name: &'static str) -> (out: Result<usize,Error>)
     ensures out == hm::bounded(n,max,name),
 {if n > max {Err(Error::Limit(name))} else {Ok(n)}}
+
 pub(crate) fn number(r: &mut Reader<'_>) -> (out: Result<usize,Error>)
     ensures match out {Ok(n)=>hm::number(old(r).unread()) == Ok((n,final(r).unread())),Err(e)=>hm::number(old(r).unread()) == Err(e)},
 {r.number()}
+
 pub(crate) fn blob<'a>(r: &mut Reader<'a>) -> (out: Result<&'a [u8],Error>)
     ensures match out {Ok(bytes)=>hm::blob(old(r).unread()) == Ok((bytes@,final(r).unread())) && bytes.len() <= u32::MAX,
         Err(e)=>hm::blob(old(r).unread()) == Err(e)},
 {r.blob()}
+
 pub(crate) fn hash(r: &mut Reader<'_>) -> (out: Result<CommitHash,Error>)
     ensures match out {Ok(value)=>hm::hash(old(r).unread()) == Ok((value,final(r).unread())),Err(e)=>hm::hash(old(r).unread()) == Err(e)},
 {
     let ghost before=r.unread();let value=r.hash()?;
     proof {hm::key_matches(before,value);}Ok(value)
 }
+
 fn less(a: &CommitHash,b: &CommitHash) -> (out: bool)
     ensures out == crate::trusted::stdlib::hash_less(*a,*b),
 {matches!(crate::admission::coverage_index::compare(a,b),Ordering::Less)}
+
 pub(crate) fn envelope(r: &mut Reader<'_>,expected: &[u8],limits: &Limits) -> (out: Result<bool,Error>)
     requires u32::MAX as int+10 <= usize::MAX || limits.max_header_bytes <= usize::MAX-10,
     ensures match out {Ok(fragment)=>hm::envelope(old(r).unread(),expected@,*limits) == Ok((fragment,final(r).unread())),
@@ -59,6 +81,7 @@ pub(crate) fn envelope(r: &mut Reader<'_>,expected: &[u8],limits: &Limits) -> (o
     assert(hm::envelope(original,expected@,*limits) == Ok((fragment,r.unread())));
     Ok(fragment)
 }
+
 pub(crate) fn boundary(r: &mut Reader<'_>,count: usize) -> (out: Result<BTreeSet<CommitHash>,Error>)
     ensures match out {Ok(values)=>values@.len() <= count && exists|keys: Seq<CommitHash>| hm::keys(old(r).unread(),count as nat,None) == Ok((keys,final(r).unread()))
             && keys.to_set() == values@ && keys.len() == count && crate::trusted::stdlib::hashes_sorted(keys),
@@ -83,6 +106,7 @@ pub(crate) fn boundary(r: &mut Reader<'_>,count: usize) -> (out: Result<BTreeSet
     proof {hm::keys_empty(r.unread(),previous);}
     Ok(out)
 }
+
 pub(crate) fn external(r: &mut Reader<'_>,count: usize) -> (out: Result<Vec<CommitHash>,Error>)
     ensures match out {Ok(values)=>hm::table(old(r).unread(),count) == Ok((values@,final(r).unread())) && values.len() == count && crate::trusted::stdlib::hashes_sorted(values@),
         Err(e)=>hm::table(old(r).unread(),count) == Err(e)},
@@ -105,6 +129,7 @@ pub(crate) fn external(r: &mut Reader<'_>,count: usize) -> (out: Result<Vec<Comm
     proof {hm::keys_empty(r.unread(),previous);}
     Ok(out)
 }
+
 pub(crate) fn authors(r: &mut Reader<'_>,count: usize) -> (out: Result<Vec<Author>,Error>)
     ensures match out {Ok(values)=>hm::table(old(r).unread(),count) == Ok((author_keys(values@),final(r).unread())) && values.len() == count
             && crate::trusted::stdlib::hashes_sorted(author_keys(values@)),
@@ -130,16 +155,13 @@ pub(crate) fn authors(r: &mut Reader<'_>,count: usize) -> (out: Result<Vec<Autho
     proof {hm::keys_empty(r.unread(),previous);}
     Ok(out)
 }
+
 pub(crate) struct Prefix {pub fragment: bool,pub head: CommitHash,pub boundary: BTreeSet<CommitHash>,pub count: usize,pub authors: Vec<Author>,pub external: Vec<CommitHash>}
-impl Prefix {
-    pub(crate) open spec fn data(&self) -> hm::PrefixData {
-        hm::PrefixData {fragment:self.fragment,head:self.head,boundary:self.boundary@,count:self.count,
-            authors:author_keys(self.authors@),external:self.external@}
-    }
-}
+
 fn counted(r: &mut Reader<'_>,max: usize,name: &'static str) -> (out: Result<usize,Error>)
     ensures match out {Ok(n)=>hm::counted(old(r).unread(),max,name) == Ok((n,final(r).unread())),Err(e)=>hm::counted(old(r).unread(),max,name) == Err(e)},
 {bound(number(r)?,max,name)}
+
 #[verifier::spinoff_prover]
 pub(crate) fn prefix(r: &mut Reader<'_>,expected: &[u8],limits: &Limits) -> (out: Result<Prefix,Error>)
     requires u32::MAX as int+10 <= usize::MAX || limits.max_header_bytes <= usize::MAX-10,
@@ -163,14 +185,17 @@ pub(crate) fn prefix(r: &mut Reader<'_>,expected: &[u8],limits: &Limits) -> (out
     assert(hm::prefix(old(r).unread(),expected@,*limits) == Ok((out.data(),r.unread())));
     Ok(out)
 }
+
 fn int_column(r: &mut Reader<'_>,count: usize) -> (out: Result<Vec<usize>,Error>)
     ensures match out {Ok(values)=>hm::int_column(old(r).unread(),count) == Ok((values@,final(r).unread())) && values.len() == count,
         Err(e)=>hm::int_column(old(r).unread(),count) == Err(e)},
 {let bytes=blob(r)?;crate::wire::columns::read_integers(bytes,count)}
+
 fn bool_column(r: &mut Reader<'_>,count: usize) -> (out: Result<Vec<bool>,Error>)
     ensures match out {Ok(values)=>hm::bool_column(old(r).unread(),count) == Ok((values@,final(r).unread())) && values.len() == count,
         Err(e)=>hm::bool_column(old(r).unread(),count) == Err(e)},
 {let bytes=blob(r)?;crate::wire::columns::read_booleans(bytes,count)}
+
 #[verifier::spinoff_prover]
 fn parent_total(counts: &[usize],limit: usize) -> (out: Result<usize,Error>)
     ensures match out {Ok(n)=>hm::total(counts@,limit,0) == Ok(n) && n == hm::sum(counts@,counts.len() as nat) && n <= limit,
@@ -191,6 +216,7 @@ fn parent_total(counts: &[usize],limit: usize) -> (out: Result<usize,Error>)
     }
     Ok(n)
 }
+
 fn true_count(values: &[bool]) -> (out: usize)
     ensures out == hm::trues(values@,values.len() as nat),out <= values.len(),
 {
@@ -201,10 +227,9 @@ fn true_count(values: &[bool]) -> (out: usize)
     {if values[i] {count+=1;}i+=1;}
     count
 }
+
 pub(crate) struct Columns {pub authors: Vec<usize>,pub counts: Vec<usize>,pub kinds: Vec<bool>,pub internal: Vec<usize>,pub external: Vec<usize>}
-impl Columns {
-    pub(crate) open spec fn data(&self) -> hm::ColumnsData {hm::ColumnsData {authors:self.authors@,counts:self.counts@,kinds:self.kinds@,internal:self.internal@,external:self.external@}}
-}
+
 #[verifier::spinoff_prover]
 fn columns(r: &mut Reader<'_>,count: usize,limit: usize) -> (out: Result<Columns,Error>)
     ensures match out {Ok(cols)=>hm::columns(old(r).unread(),count,limit) == Ok((cols.data(),final(r).unread()))
@@ -219,6 +244,7 @@ fn columns(r: &mut Reader<'_>,count: usize,limit: usize) -> (out: Result<Columns
     let internal=int_column(r,ni)?;let external=int_column(r,np-ni)?;
     Ok(Columns {authors,counts,kinds,internal,external})
 }
+
 fn parent_step(cols: &Columns,external: &[CommitHash],member: usize,cur: &mut Cursor) -> (out: Result<ParentRef,Error>)
     ensures match out {Ok(parent)=>hm::parent_step(cols.data(),external@,member,*old(cur)) == Ok((parent,*final(cur)))
             && match parent {ParentRef::Member(p)=>p < member,ParentRef::External(h)=>external@.contains(h)},
@@ -234,6 +260,7 @@ fn parent_step(cols: &Columns,external: &[CommitHash],member: usize,cur: &mut Cu
         Ok(ParentRef::External(*external.get(x).ok_or(Error::Malformed("external index"))?))
     }
 }
+
 #[verifier::spinoff_prover]
 fn parents(cols: &Columns,external: &[CommitHash],member: usize,count: usize,cur: &mut Cursor) -> (out: Result<Vec<ParentRef>,Error>)
     ensures match out {Ok(values)=>hm::parents(cols.data(),external@,member,count as nat,*old(cur)) == Ok((values@,*final(cur))) && values.len() == count
@@ -255,9 +282,7 @@ fn parents(cols: &Columns,external: &[CommitHash],member: usize,count: usize,cur
     proof {hm::parents_empty(cols.data(),external@,member,*cur);}
     Ok(values)
 }
-pub(crate) open spec fn member_data(members: Seq<MemberShape>) -> Seq<hm::Member> {
-    members.map(|i: int,m: MemberShape| (CommitHash(m.author.0),m.parents@))
-}
+
 #[verifier::spinoff_prover]
 pub(crate) fn members(cols: &Columns,authors: &[Author],external: &[CommitHash]) -> (out: Result<(Vec<MemberShape>,Cursor),Error>)
     requires cols.authors.len() == cols.counts.len(),
@@ -288,9 +313,7 @@ pub(crate) fn members(cols: &Columns,authors: &[Author],external: &[CommitHash])
     assert(out.len() == cols.authors.len());
     Ok((out,cur))
 }
-pub(crate) open spec fn row_data(rows: Seq<Evidence>) -> Seq<hm::Row> {
-    rows.map(|i: int,row: Evidence| (CommitHash(row.author.0),row.member,row.signature.0@))
-}
+
 #[verifier::spinoff_prover]
 pub(crate) fn rows(r: &mut Reader<'_>,authors: &[Author],signers: &[usize],targets: &[usize],members: usize) -> (out: Result<Vec<Evidence>,Error>)
     requires signers.len() == targets.len(),
@@ -316,6 +339,7 @@ pub(crate) fn rows(r: &mut Reader<'_>,authors: &[Author],signers: &[usize],targe
     proof {hm::rows_empty(r.unread(),author_keys(authors@),signers@,targets@,members,i as int);}
     Ok(out)
 }
+
 #[verifier::spinoff_prover]
 fn evidence(r: &mut Reader<'_>,authors: &[Author],members: usize,limits: &Limits) -> (out: Result<Vec<Evidence>,Error>)
     ensures match out {Ok(values)=>hm::evidence(old(r).unread(),author_keys(authors@),members,*limits) == Ok((row_data(values@),final(r).unread())) && values.len() <= limits.max_signatures
@@ -326,53 +350,6 @@ fn evidence(r: &mut Reader<'_>,authors: &[Author],members: usize,limits: &Limits
     let ns=counted(r,limits.max_signatures,"signatures")?;let signers=int_column(r,ns)?;let targets=int_column(r,ns)?;
     if ns > r.remaining()/64 {return malformed();}
     rows(r,authors,&signers,&targets,members)
-}
-pub(crate) closed spec fn metadata(meta: &BundleMeta) -> hm::Metadata {
-    let (fragment,head,boundary)=match meta.id {ItemId::Commit(head)=>(false,head,Set::empty()),ItemId::Fragment(range)=>(true,range.head,range.boundary@)};
-    (fragment,head,boundary,member_data(meta.members@),row_data(meta.evidence@))
-}
-pub(crate) proof fn metadata_facts(meta: &BundleMeta)
-    ensures metadata(meta) == match meta.id {
-        ItemId::Commit(head) => (false,head,Set::<CommitHash>::empty(),member_data(meta.members@),row_data(meta.evidence@)),
-        ItemId::Fragment(range) => (true,range.head,range.boundary@,member_data(meta.members@),row_data(meta.evidence@)),
-    },
-{}
-
-/// Equal durable metadata need not have equal allocation representations.
-/// Give consumers the exact logical fields instead.
-pub(crate) open spec fn metadata_agrees(a: &BundleMeta, b: &BundleMeta) -> bool {
-    &&& crate::history::received_publish::same_item(a.id,b.id)
-    &&& a.members.len() == b.members.len()
-    &&& forall|i:int| #![trigger a.members[i]] #![trigger b.members[i]] 0 <= i < a.members.len() ==>
-        a.members[i].author == b.members[i].author && a.members[i].parents@ == b.members[i].parents@
-    &&& a.evidence@ == b.evidence@
-}
-
-#[verifier::spinoff_prover]
-pub(crate) proof fn metadata_agreement(a: &BundleMeta, b: &BundleMeta)
-    requires metadata(a) == metadata(b),
-    ensures metadata_agrees(a,b),
-{
-    metadata_facts(a); metadata_facts(b);
-    assert(member_data(a.members@) == member_data(b.members@));
-    assert(row_data(a.evidence@) == row_data(b.evidence@));
-    assert(row_data(a.evidence@).len() == a.evidence@.len());
-    assert(row_data(b.evidence@).len() == b.evidence@.len());
-    assert(a.evidence@.len() == b.evidence@.len());
-    assert forall|i:int| #![trigger a.members[i]] #![trigger b.members[i]] 0 <= i < a.members.len() implies
-        a.members[i].author == b.members[i].author && a.members[i].parents@ == b.members[i].parents@ by {
-        assert(member_data(a.members@)[i] == member_data(b.members@)[i]);
-    }
-    assert forall|i:int| 0 <= i < a.evidence@.len() implies #[trigger] a.evidence[i] == #[trigger] b.evidence[i] by {
-        let x = a.evidence[i]; let y = b.evidence[i];
-        let rx = row_data(a.evidence@)[i]; let ry = row_data(b.evidence@)[i];
-        assert(rx == (CommitHash(x.author.0),x.member,x.signature.0@));
-        assert(ry == (CommitHash(y.author.0),y.member,y.signature.0@));
-        assert(rx == ry);
-        assert(a.evidence[i].signature.0@ == b.evidence[i].signature.0@);
-        assert(a.evidence[i].signature.0 =~= b.evidence[i].signature.0);
-    }
-    assert(a.evidence@ =~= b.evidence@);
 }
 
 /// Actual complete decoder used by the public wire wrapper. The wrapper supplies
@@ -395,6 +372,7 @@ pub(crate) fn decode_header(bytes: &[u8],expected: &[u8],limits: &Limits) -> (ou
     r.finish()?;
     Ok(BundleMeta {id:if prefix.fragment {ItemId::Fragment(FragmentRange {head:prefix.head,boundary:prefix.boundary})} else {ItemId::Commit(prefix.head)},members,evidence})
 }
+
 } // verus!
 
 #[cfg(test)]

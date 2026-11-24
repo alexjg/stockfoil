@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, sync::Arc};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
 use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
 #[cfg(feature = "fuzzing")]
@@ -12,6 +13,16 @@ pub use crate::admission::signature_rows::Evidence;
 pub(crate) use crate::admission::signature_rows::Evidence;
 #[cfg(not(verus_keep_ghost))]
 pub(crate) use crate::history::publication::depth;
+
+#[cfg(verus_keep_ghost)]
+#[path = "verus_proofs/meta.rs"]
+pub(crate) mod verus_proofs;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+use verus_proofs::prefix_count;
+#[cfg(verus_keep_ghost)]
+#[allow(unused_imports)]
+pub(crate) use verus_proofs::{links_valid, parent_count, resolved, resolved_parents, saturated};
 
 verus! {
 
@@ -38,8 +49,6 @@ pub enum ItemId {
 pub struct FormatId(pub(crate) Arc<str>);
 
 impl FormatId {
-    pub closed spec fn bytes_view(&self) -> Seq<u8> { self.0.spec_bytes() }
-
     pub fn as_str(&self) -> (out: &str)
         ensures out.spec_bytes() == self.bytes_view(),
     { &self.0 }
@@ -53,7 +62,6 @@ impl FormatId {
     { self.as_str().as_bytes() }
 }
 
-
 /// Structural bundle metadata. Untrusted until its bundle has been admitted;
 /// a decoder receives it before any authentication has happened.
 #[cfg_attr(not(verus_keep_ghost),derive(Clone,Debug,PartialEq,Eq))]
@@ -66,12 +74,13 @@ pub struct BundleMeta {
     #[cfg(not(feature = "fuzzing"))]
     pub(crate) evidence: Vec<Evidence>,
 }
+
 impl BundleMeta {
-    pub closed spec fn member_count(&self) -> nat {self.members@.len()}
-    pub(crate) proof fn member_count_facts(&self) ensures self.member_count() == self.members@.len(), {}
     pub fn len(&self) -> (out: usize) ensures out == self.member_count(), {self.members.len()}
+
     pub fn is_empty(&self) -> (out: bool) ensures out == (self.member_count() == 0), {self.members.is_empty()}
 }
+
 /// Per-item structural limits for untrusted input. They are hard errors.
 ///
 /// Metadata memory grows with members and parents. The byte limits default to
@@ -113,6 +122,7 @@ impl Limits {
         max_signatures:self.max_signatures,max_boundaries:self.max_boundaries,
         max_canonical_bytes:self.max_canonical_bytes,max_item_bytes:self.max_item_bytes}}
 }
+
 #[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, PartialEq, Eq))]
 pub struct MemberShape {
     pub author: Author,
@@ -127,28 +137,6 @@ pub enum ParentRef {
     /// A commit outside the bundle.
     External(CommitHash),
 }
-
-pub(crate) open spec fn links_valid(members: Seq<MemberShape>) -> bool {
-    forall|i: int,j: int| #![trigger members[i].parents[j]] 0 <= i < members.len() && 0 <= j < members[i].parents.len() ==>
-        match members[i].parents[j] { ParentRef::Member(p) => p < i, ParentRef::External(_) => true }
-}
-
-pub(crate) open spec fn parent_count(members: Seq<MemberShape>, n: nat) -> nat
-    recommends n <= members.len(),
-    decreases n,
-{
-    if n == 0 { 0 } else { (parent_count(members,(n-1) as nat) + members[n-1].parents.len()) as nat }
-}
-
-proof fn prefix_count(members: Seq<MemberShape>, a: nat, b: nat)
-    requires a <= b <= members.len(),
-    ensures parent_count(members,a) <= parent_count(members,b),
-    decreases b-a,
-{
-    if a < b { prefix_count(members,a,(b-1) as nat); }
-}
-
-pub(crate) open spec fn saturated(n: nat) -> nat { if n > usize::MAX { usize::MAX as nat } else { n } }
 
 /// The parent-budget and earlier-member checks actually used by Verifier::new.
 pub(crate) fn check_member_parents(members: &[MemberShape], limit: usize) -> (out: Result<(), Error>)
@@ -185,18 +173,13 @@ pub(crate) fn check_member_parents(members: &[MemberShape], limit: usize) -> (ou
     Ok(())
 }
 
-pub(crate) open spec fn resolved(hashes: Seq<CommitHash>, parent: ParentRef) -> CommitHash {
-    match parent { ParentRef::Member(i) => hashes[i as int], ParentRef::External(h) => h }
-}
-pub(crate) open spec fn resolved_parents(hashes: Seq<CommitHash>, member: MemberShape) -> Seq<CommitHash> {
-    member.parents@.map(|i: int,p: ParentRef| resolved(hashes,p))
-}
 pub(crate) fn resolve_parent(hashes: &[CommitHash], parent: &ParentRef) -> (out: CommitHash)
     requires match parent { ParentRef::Member(i) => *i < hashes.len(), _ => true },
     ensures out == resolved(hashes@,*parent),
 {
     match parent { ParentRef::Member(i) => hashes[*i], ParentRef::External(h) => *h }
 }
+
 } // verus!
 
 #[cfg(not(verus_keep_ghost))]
