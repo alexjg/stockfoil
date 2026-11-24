@@ -80,7 +80,7 @@ impl Materialization {
     /// Earlier successful checkpoints remain published if a later step fails.
     /// A report-counter overflow returns `Error::Exhausted` after the successful
     /// step; its checkpoint remains valid and its driver is not newly poisoned.
-    pub fn update<C,M:Materializer>(&mut self,document:&Document<C>,state:&mut M)
+    pub(crate) fn update_checked<C,M:Materializer>(&mut self,document:&Document<C>,state:&mut M)
         -> (out:Result<Progress,DriveError<M::Error>>)
         ensures out is Ok ==> final(self).checkpoint_view().follow_view().same(&old(self).checkpoint_view().follow_view()),
             !(out matches Err(DriveError::Edit(_))),

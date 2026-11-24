@@ -192,7 +192,7 @@ impl Materialization {
     /// Counter exhaustion is an error. Errors after report acceptance consume its
     /// token without publishing progress; restore state and checkpoint together
     /// before continuing after such an error.
-    pub fn complete(&mut self, ledger: &Ledger, batch: Batch, applied: Applied)
+    pub(crate) fn complete_checked(&mut self, ledger: &Ledger, batch: Batch, applied: Applied)
         -> (out: Result<Option<Batch>, Error>)
         ensures out is Ok ==> final(self).checkpoint_view().follow_view().same(&old(self).checkpoint_view().follow_view()),
             old(self).counters_consistent() ==> final(self).counters_consistent(),

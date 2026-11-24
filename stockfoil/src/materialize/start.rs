@@ -134,48 +134,6 @@ pub(crate) fn sorted_hashes(values: &std::collections::BTreeSet<CommitHash>) -> 
     out
 }
 
-impl History {
-    pub(crate) proof fn head_set_facts(&self)
-        ensures self.delivered_heads_set() == self.topology.head_hashes(), self.admitted_heads_set() == self.admitted_heads@,
-    {}
-    pub closed spec fn delivered_heads_set(&self) -> Set<CommitHash> { self.topology.head_hashes() }
-    pub closed spec fn admitted_heads_set(&self) -> Set<CommitHash> { self.admitted_heads@ }
-    pub open spec fn follow_heads_set(&self, follow: &Follow) -> Set<CommitHash> {
-        match follow { Follow::Working => self.delivered_heads_set(), Follow::Signed => self.admitted_heads_set(), Follow::Pinned(heads) => heads@.to_set() }
-    }
-    pub open spec fn follow_target(&self, follow: &Follow, permissions: &WritePermissions, target: &ViewPoint) -> bool {
-        target.permissions_view().same(permissions)
-            && match follow {
-                Follow::Pinned(heads) => target.heads_view() == heads@,
-                _ => target.heads_view().to_set() == self.follow_heads_set(follow) && target.heads_view().no_duplicates()
-                    && vstd::std_specs::btree::increasing_seq(target.heads_view()),
-            }
-    }
-    pub(crate) fn captured_delivery_heads(&self) -> (out: Vec<CommitHash>)
-        ensures out@.to_set() == self.delivered_heads_set(), out@.no_duplicates(), vstd::std_specs::btree::increasing_seq(out@),
-    { sorted_hashes(self.topology.heads()) }
-
-    /// Select stored working/signed heads or preserve the exact pin, and copy current policy.
-    /// Signed-head selection is a storage statement, not a proof of authentication.
-    pub(crate) fn follow_view(&self, follow: &Follow, permissions: &WritePermissions) -> (out: ViewPoint)
-        ensures self.follow_target(follow, permissions, &out),
-            follow is Signed && self.admission_safe() ==>
-                self.causal_from(out.heads_view()) == self.admitted_hashes(),
-    {
-        let heads = match follow {
-            Follow::Working => self.captured_delivery_heads(),
-            Follow::Signed => sorted_hashes(&self.admitted_heads),
-            Follow::Pinned(heads) => heads.clone(),
-        };
-        let out = ViewPoint::from_parts(heads, permissions.clone());
-        proof {
-            if follow is Signed && self.admission_safe() {
-                self.signed_past_exact(out.heads_view());
-            }
-        }
-        out
-    }
-}
 
 pub(crate) open spec fn empty_base(base: &MaterializationCursor) -> bool {
     base.delivery_view().len() == 0 && base.target_view().heads_view().len() == 0

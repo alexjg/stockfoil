@@ -375,7 +375,7 @@ impl Materialization {
     /// poisoned; restore state and checkpoint together before continuing.
     /// [`DriveError::Apply`] and [`DriveError::Checkpoint`] preserve the
     /// materializer's error value and distinguish the failing phase.
-    pub fn step<C, M: Materializer>(&mut self, document: &Document<C>,
+    pub(crate) fn step_checked<C, M: Materializer>(&mut self, document: &Document<C>,
         state:&mut M, budget:usize) -> (out:Result<Step,DriveError<M::Error>>)
         ensures out is Ok ==> final(self).checkpoint_view().follow_view().same(&old(self).checkpoint_view().follow_view()),
             !(out matches Err(DriveError::Edit(_))),

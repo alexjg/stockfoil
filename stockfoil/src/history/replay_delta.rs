@@ -358,7 +358,7 @@ impl History {
     /// supplies canonical payloads, and receiver limits still apply. Later
     /// admissions do not change the captured slots.
     #[verifier::spinoff_prover]
-    pub fn export(&self, cursor: &ExportCursor) -> (out: ExportPlan)
+    pub(crate) fn export_checked(&self, cursor: &ExportCursor) -> (out: ExportPlan)
         requires self.inventory_keys_valid(), self.replay_grounded(),
         ensures self.export_delta(cursor,&out), self.export_delta_snapshot(cursor,&out), self.export_plan_ready(&out),
     {

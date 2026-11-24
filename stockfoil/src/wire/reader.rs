@@ -1,4 +1,10 @@
 //! Checked byte consumption shared by wire headers and durable metadata decoders.
+#[cfg(verus_keep_ghost)]
+use crate::wire::primitives::{
+    blob_model, blob_remainder, canonical_u32, groups, number_model, unsigned_result,
+    unsigned_unique,
+};
+use crate::wire::primitives::{malformed, read_unsigned};
 use crate::{commit_hash::CommitHash, error::Error};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
@@ -136,6 +142,53 @@ impl<'a> Reader<'a> {
         ensures match out { Ok(()) => self.unread().len() == 0, Err(e) => e == Error::Malformed("trailing bytes") && self.unread().len() > 0 },
     {
         if self.0.is_empty() { Ok(()) } else { Err(Error::Malformed("trailing bytes")) }
+    }
+}
+
+impl<'a> Reader<'a> {
+    pub(crate) fn number(&mut self) -> (out: Result<usize,Error>)
+        ensures match out {
+            Ok(value) => exists|n: int| canonical_u32(old(self).unread(),n) && number_model(old(self).unread()) == Ok((n,value as u64)) && value == groups(old(self).unread(),n as nat)
+                && final(self).unread() == old(self).unread().skip(n),
+            Err(e) => e is Malformed && number_model(old(self).unread()) == Err(e)
+                && !(exists|n: int| canonical_u32(old(self).unread(),n)) && final(self).unread() == old(self).unread(),
+        },
+    {
+        let bytes=self.rest();
+        let (n,value)=read_unsigned(bytes).ok_or(Error::Malformed("number"))?;
+        proof {unsigned_result(bytes@,n as int);}
+        if n > 5 || value > u32::MAX as u64 || (n > 1 && bytes[n-1] == 0) {
+            assert forall|m: int| !canonical_u32(bytes@,m) by {if canonical_u32(bytes@,m) {unsigned_unique(bytes@,n as int,m);}}
+            return malformed();
+        }
+        assert(canonical_u32(bytes@,n as int));
+        assert(value <= usize::MAX);
+        self.take(n)?;
+        assert(exists|m: int| canonical_u32(bytes@,m) && value == groups(bytes@,m as nat) && self.unread() == bytes@.skip(m));
+        Ok(value as usize)
+    }
+    pub(crate) fn blob(&mut self) -> (out: Result<&'a [u8],Error>)
+        ensures final(self).unread() == blob_remainder(old(self).unread()),match out {
+            Ok(body) => exists|n: int| canonical_u32(old(self).unread(),n) && body.len() == groups(old(self).unread(),n as nat)
+                && n+body.len() <= old(self).unread().len() && body@ == old(self).unread().subrange(n,n+body.len())
+                && final(self).unread() == old(self).unread().skip(n+body.len()),
+            Err(e) => e is Malformed && blob_model(old(self).unread()) == Err(e),
+        },
+    {
+        let ghost original=self.unread();
+        let value=self.number()?;
+        let ghost width=choose|n: int| canonical_u32(original,n) && number_model(original) == Ok((n,value as u64))
+            && value == groups(original,n as nat) && self.unread() == original.skip(n);
+        match self.take(value) {
+            Ok(body) => {
+                assert(body@ =~= original.subrange(width,width+body.len()));
+                assert(self.unread() =~= original.skip(width+body.len()));
+                assert(exists|n: int| canonical_u32(original,n) && body.len() == groups(original,n as nat)
+                    && n+body.len() <= original.len() && body@ == original.subrange(n,n+body.len()) && self.unread() == original.skip(n+body.len()));
+                Ok(body)
+            },
+            Err(e) => Err(e),
+        }
     }
 }
 } // verus!

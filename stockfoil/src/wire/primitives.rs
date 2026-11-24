@@ -367,55 +367,9 @@ pub(crate) fn append_blob(out: &mut Vec<u8>, bytes: &[u8])
     }
 }
 
-fn malformed<T>() -> (out: Result<T,Error>)
+pub(crate) fn malformed<T>() -> (out: Result<T,Error>)
     ensures out == Err(Error::Malformed("invalid wire v1 header")),
 {Err(Error::Malformed("invalid wire v1 header"))}
-impl<'a> Reader<'a> {
-    pub(crate) fn number(&mut self) -> (out: Result<usize,Error>)
-        ensures match out {
-            Ok(value) => exists|n: int| canonical_u32(old(self).unread(),n) && number_model(old(self).unread()) == Ok((n,value as u64)) && value == groups(old(self).unread(),n as nat)
-                && final(self).unread() == old(self).unread().skip(n),
-            Err(e) => e is Malformed && number_model(old(self).unread()) == Err(e)
-                && !(exists|n: int| canonical_u32(old(self).unread(),n)) && final(self).unread() == old(self).unread(),
-        },
-    {
-        let bytes=self.rest();
-        let (n,value)=read_unsigned(bytes).ok_or(Error::Malformed("number"))?;
-        proof {unsigned_result(bytes@,n as int);}
-        if n > 5 || value > u32::MAX as u64 || (n > 1 && bytes[n-1] == 0) {
-            assert forall|m: int| !canonical_u32(bytes@,m) by {if canonical_u32(bytes@,m) {unsigned_unique(bytes@,n as int,m);}}
-            return malformed();
-        }
-        assert(canonical_u32(bytes@,n as int));
-        assert(value <= usize::MAX);
-        self.take(n)?;
-        assert(exists|m: int| canonical_u32(bytes@,m) && value == groups(bytes@,m as nat) && self.unread() == bytes@.skip(m));
-        Ok(value as usize)
-    }
-    pub(crate) fn blob(&mut self) -> (out: Result<&'a [u8],Error>)
-        ensures final(self).unread() == blob_remainder(old(self).unread()),match out {
-            Ok(body) => exists|n: int| canonical_u32(old(self).unread(),n) && body.len() == groups(old(self).unread(),n as nat)
-                && n+body.len() <= old(self).unread().len() && body@ == old(self).unread().subrange(n,n+body.len())
-                && final(self).unread() == old(self).unread().skip(n+body.len()),
-            Err(e) => e is Malformed && blob_model(old(self).unread()) == Err(e),
-        },
-    {
-        let ghost original=self.unread();
-        let value=self.number()?;
-        let ghost width=choose|n: int| canonical_u32(original,n) && number_model(original) == Ok((n,value as u64))
-            && value == groups(original,n as nat) && self.unread() == original.skip(n);
-        match self.take(value) {
-            Ok(body) => {
-                assert(body@ =~= original.subrange(width,width+body.len()));
-                assert(self.unread() =~= original.skip(width+body.len()));
-                assert(exists|n: int| canonical_u32(original,n) && body.len() == groups(original,n as nat)
-                    && n+body.len() <= original.len() && body@ == original.subrange(n,n+body.len()) && self.unread() == original.skip(n+body.len()));
-                Ok(body)
-            },
-            Err(e) => Err(e),
-        }
-    }
-}
 pub open spec fn matching_magic(bytes: Seq<u8>) -> bool {
     let n=if bytes.len() < 5 {bytes.len() as int} else {5};bytes.take(n) == magic().take(n)
 }

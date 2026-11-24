@@ -134,7 +134,7 @@ impl Materialization {
     /// parent-head set, unchanged policy, sole new delivery and authorization.
     /// Success records current progress without applying events and leaves the
     /// checkpoint dirty. Errors preserve the driver apart from initial history binding.
-    pub fn mark_local(&mut self,ledger:&Ledger,draft:&Draft) -> (out:Result<(),Error>)
+    pub(crate) fn mark_local_checked(&mut self,ledger:&Ledger,draft:&Draft) -> (out:Result<(),Error>)
         ensures old(self).counters_consistent() ==> final(self).counters_consistent(),
             old(self).checkpoint_consistent() ==> final(self).checkpoint_consistent(),
             old(self).source_consistent() ==> final(self).source_consistent(),

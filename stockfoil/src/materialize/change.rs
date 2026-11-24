@@ -44,7 +44,7 @@ impl Materialization {
     /// Edit locally without echoing the commit to this state. Preflight errors
     /// do not call the edit; edit and later errors may retain changes and poison
     /// the driver. A successful draft leaves the checkpoint current and dirty.
-    pub fn change<C,M:Materializer,E>(&mut self,document:&mut Document<C>,state:&mut M,
+    pub(crate) fn change_checked<C,M:Materializer,E>(&mut self,document:&mut Document<C>,state:&mut M,
         edit:impl FnOnce(&mut M)->Result<Option<Vec<u8>>,E>) -> (out:Result<Option<Draft>,DriveError<M::Error,E>>)
         requires old(self).edit_admissible(&old(document).ledger_view()) ==>
             forall|r:&mut M| *r == *old(state) ==> call_requires(edit,(r,)),

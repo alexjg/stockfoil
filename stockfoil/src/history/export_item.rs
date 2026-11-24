@@ -536,7 +536,7 @@ impl History {
     {}
 
     /// Build the metadata and member list for one planned item.
-    pub fn export_item(&self, plan: &ExportPlan, index: usize) -> (out: Result<ExportItem, Error>)
+    pub(crate) fn export_item_checked(&self, plan: &ExportPlan, index: usize) -> (out: Result<ExportItem, Error>)
         requires self.export_item_ready(plan, index),
         ensures self.export_item_outcome(plan, index, out),
     {

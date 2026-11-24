@@ -284,7 +284,7 @@ impl History {
     /// signed drafts whose certificates become complete. Rejections, including
     /// exhausted history epochs, leave the history untouched.
     #[verifier::spinoff_prover]
-    pub fn sign(&mut self, author: Author, hash: CommitHash, signature: Signature)
+    pub(crate) fn sign_checked(&mut self, author: Author, hash: CommitHash, signature: Signature)
         -> (out: Result<Vec<ItemId>, Error>)
         requires old(self).draft_admission_ready(),
         ensures old(self).replay_grounded() ==> final(self).replay_grounded(),

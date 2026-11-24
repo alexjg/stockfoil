@@ -279,7 +279,8 @@ class TrustAudit(unittest.TestCase):
             ('history/assembly.rs', 'proof fn uncovered_fragment_blocker('),
             ('history/draft_admission.rs', 'fn admit_draft_pass('),
             ('history/draft_admission.rs', 'pub(crate) fn admit_ready_drafts('),
-            ('history/draft_admission.rs', 'pub fn sign('),
+            ('history/core.rs', 'pub fn sign('),
+            ('history/draft_admission.rs', 'pub(crate) fn sign_checked('),
         ):
             path = self.root / 'stockfoil/src' / file
             original = path.read_text()
@@ -390,12 +391,19 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_wire_primitive_logic_cannot_be_assumed(self):
-        path=self.root / 'stockfoil/src/wire/primitives.rs'
-        for anchor in ['pub(crate) fn read_unsigned(', '    pub(crate) fn number(', '    pub(crate) fn blob(', 'pub fn header_len(']:
-            with self.subTest(anchor=anchor):
-                original=path.read_text();self.assertIn(anchor,original)
-                path.write_text(original.replace(anchor,'#[verifier::external_body]\n'+anchor))
-                with self.assertRaisesRegex(ValueError,'Unlisted trusted'):audit(self.root)
+        for rel, anchor in [
+            ('stockfoil/src/wire/primitives.rs', 'pub(crate) fn read_unsigned('),
+            ('stockfoil/src/wire/reader.rs', '    pub(crate) fn number('),
+            ('stockfoil/src/wire/reader.rs', '    pub(crate) fn blob('),
+            ('stockfoil/src/wire/primitives.rs', 'pub fn header_len('),
+        ]:
+            with self.subTest(rel=rel, anchor=anchor):
+                path = self.root / rel
+                original = path.read_text()
+                self.assertIn(anchor, original)
+                path.write_text(original.replace(anchor, '#[verifier::external_body]\n' + anchor))
+                with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
+                    audit(self.root)
                 path.write_text(original)
 
     def test_native_wire_prefix_cannot_bypass_shared_parser(self):
@@ -720,7 +728,8 @@ class TrustAudit(unittest.TestCase):
             path.write_text(original)
         for file, anchors in (
             ('history/export_members.rs', ('fn collect_order(', 'pub(crate) fn ordered_members(')),
-            ('history/export_item.rs', ('fn build_export_item(', 'fn evidence_rows(', 'pub fn export_item(')),
+            ('history/export_item.rs', ('fn build_export_item(', 'fn evidence_rows(', 'pub(crate) fn export_item_checked(')),
+            ('history/core.rs', ('pub fn export_item(',)),
         ):
             path = self.root / 'stockfoil/src' / file
             original = path.read_text()
@@ -884,7 +893,8 @@ class TrustAudit(unittest.TestCase):
         for relative, anchors in (
             ('history/export_plan.rs', ('pub(crate) fn capture_compact(', 'fn plan_export(', 'fn partition_cursor(', 'fn ordered_additions(')),
             ('history/replay_export.rs', ('pub(crate) fn full_replay_plan(', 'fn schedule_plan(')),
-            ('history/replay_delta.rs', ('pub fn export(', 'fn plan_delta(', 'fn select_added(')),
+            ('history/replay_delta.rs', ('pub(crate) fn export_checked(', 'fn plan_delta(', 'fn select_added(')),
+            ('history/core.rs', ('pub fn export(',)),
             ('ledger/mod.rs', ('pub fn export(',)),
         ):
             path = self.root / 'stockfoil/src' / relative
@@ -1182,7 +1192,7 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_unchecked_source_lifecycle_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/mod.rs'
+        path = self.root / 'stockfoil/src/materialize/core.rs'
         original = path.read_text()
         anchor = '    pub(crate) proof fn source_consistency_definition()'
         self.assertIn(anchor, original)
@@ -1225,12 +1235,14 @@ class TrustAudit(unittest.TestCase):
 
     def test_unchecked_hashing_entrypoints_are_rejected(self):
         for file, anchor in [
-            ('history/publication.rs', '    pub fn begin_commit('),
+            ('history/core.rs', '    pub fn begin_commit('),
+            ('history/publication.rs', '    pub(crate) fn begin_commit_checked('),
             ('ledger/mod.rs', '    pub fn begin_commit('),
             ('history/commit_builder.rs', '    pub fn update('),
             ('history/commit_builder.rs', '    pub fn finish('),
             ('document/mod.rs', '    pub fn commit<'),
-            ('materialize/change.rs', '    pub fn change<'),
+            ('materialize/core.rs', '    pub fn change<'),
+            ('materialize/change.rs', '    pub(crate) fn change_checked<'),
         ]:
             with self.subTest(file=file, anchor=anchor):
                 path = self.root / 'stockfoil/src' / file
@@ -1262,7 +1274,8 @@ class TrustAudit(unittest.TestCase):
 
     def test_unchecked_publication_bodies_are_rejected(self):
         for relative, anchor in [
-            ('history/publication.rs', '    pub fn publish_commit('),
+            ('history/core.rs', '    pub fn publish_commit('),
+            ('history/publication.rs', '    pub(crate) fn publish_commit_checked('),
             ('ledger/mod.rs', '    pub fn commit('),
             ('document/mod.rs', '    pub(crate) fn publish_prepared('),
         ]:
@@ -1296,13 +1309,18 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_unchecked_local_acknowledgement_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/local.rs'
-        source = path.read_text()
-        self.assertIn('    pub fn mark_local(', source)
-        path.write_text(source.replace('    pub fn mark_local(', '    #[verifier::external_body]\n    pub fn mark_local('))
-        with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
-            audit(self.root)
-
+        for rel, anchor in [
+            ('stockfoil/src/materialize/core.rs', '    pub fn mark_local('),
+            ('stockfoil/src/materialize/local.rs', '    pub(crate) fn mark_local_checked('),
+        ]:
+            with self.subTest(rel=rel):
+                path = self.root / rel
+                source = path.read_text()
+                self.assertIn(anchor, source)
+                path.write_text(source.replace(anchor, '    #[verifier::external_body]\n' + anchor))
+                with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
+                    audit(self.root)
+                path.write_text(source)
     def test_unchecked_commits_since_is_rejected(self):
         path = self.root / 'stockfoil/src/ledger/mod.rs'
         source = path.read_text()
@@ -1334,13 +1352,18 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_unchecked_public_update_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/update.rs'
-        source = path.read_text()
-        self.assertIn('    pub fn update<', source)
-        path.write_text(source.replace('    pub fn update<', '    #[verifier::external_body]\n    pub fn update<'))
-        with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
-            audit(self.root)
-
+        for rel, anchor in [
+            ('stockfoil/src/materialize/core.rs', '    pub fn update<'),
+            ('stockfoil/src/materialize/update.rs', '    pub(crate) fn update_checked<'),
+        ]:
+            with self.subTest(rel=rel):
+                path = self.root / rel
+                source = path.read_text()
+                self.assertIn(anchor, source)
+                path.write_text(source.replace(anchor, '    #[verifier::external_body]\n' + anchor))
+                with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
+                    audit(self.root)
+                path.write_text(source)
     def test_unchecked_progress_aggregation_is_rejected(self):
         path = self.root / 'stockfoil/src/materialize/progress.rs'
         source = path.read_text()
@@ -1372,13 +1395,18 @@ class TrustAudit(unittest.TestCase):
             audit(self.root)
 
     def test_unchecked_public_step_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/step.rs'
-        source = path.read_text()
-        self.assertIn('    pub fn step<', source)
-        path.write_text(source.replace('    pub fn step<', '    #[verifier::external_body]\n    pub fn step<'))
-        with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
-            audit(self.root)
-
+        for rel, anchor in [
+            ('stockfoil/src/materialize/core.rs', '    pub fn step<'),
+            ('stockfoil/src/materialize/step.rs', '    pub(crate) fn step_checked<'),
+        ]:
+            with self.subTest(rel=rel):
+                path = self.root / rel
+                source = path.read_text()
+                self.assertIn(anchor, source)
+                path.write_text(source.replace(anchor, '    #[verifier::external_body]\n' + anchor))
+                with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
+                    audit(self.root)
+                path.write_text(source)
     def test_unchecked_application_call_is_rejected(self):
         path = self.root / 'stockfoil/src/materialize/step.rs'
         source = path.read_text()
@@ -1446,12 +1474,18 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_unchecked_public_completion_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/complete.rs'
-        source = path.read_text()
-        self.assertIn('    pub fn complete(', source)
-        path.write_text(source.replace('    pub fn complete(', '    #[verifier::external_body]\n    pub fn complete('))
-        with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
-            audit(self.root)
+        for rel, anchor in [
+            ('stockfoil/src/materialize/core.rs', '    pub fn complete('),
+            ('stockfoil/src/materialize/complete.rs', '    pub(crate) fn complete_checked('),
+        ]:
+            with self.subTest(rel=rel):
+                path = self.root / rel
+                source = path.read_text()
+                self.assertIn(anchor, source)
+                path.write_text(source.replace(anchor, '    #[verifier::external_body]\n' + anchor))
+                with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
+                    audit(self.root)
+                path.write_text(source)
     def test_replaced_immutable_batch_export_is_rejected(self):
         path = self.root / 'stockfoil/src/materialize/mod.rs'
         source = path.read_text()
@@ -1467,12 +1501,18 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_unchecked_public_plan_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/plan.rs'
-        source = path.read_text()
-        self.assertIn('    pub fn plan(', source)
-        path.write_text(source.replace('    pub fn plan(', '    #[verifier::external_body]\n    pub fn plan('))
-        with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
-            audit(self.root)
+        for rel, anchor in [
+            ('stockfoil/src/materialize/core.rs', '    pub fn plan('),
+            ('stockfoil/src/materialize/plan.rs', '    pub(crate) fn plan_checked('),
+        ]:
+            with self.subTest(rel=rel):
+                path = self.root / rel
+                source = path.read_text()
+                self.assertIn(anchor, source)
+                path.write_text(source.replace(anchor, '    #[verifier::external_body]\n' + anchor))
+                with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
+                    audit(self.root)
+                path.write_text(source)
     def test_replaced_ledger_storage_is_rejected(self):
         path = self.root / 'stockfoil/src/lib.rs'
         source = path.read_text()
@@ -1512,12 +1552,18 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_unchecked_public_current_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/plan.rs'
-        source = path.read_text()
-        self.assertIn('    pub fn is_current(', source)
-        path.write_text(source.replace('    pub fn is_current(', '    #[verifier::external_body]\n    pub fn is_current('))
-        with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
-            audit(self.root)
+        for rel, anchor in [
+            ('stockfoil/src/materialize/core.rs', '    pub fn is_current('),
+            ('stockfoil/src/materialize/plan.rs', '    pub(crate) fn is_current_checked('),
+        ]:
+            with self.subTest(rel=rel):
+                path = self.root / rel
+                source = path.read_text()
+                self.assertIn(anchor, source)
+                path.write_text(source.replace(anchor, '    #[verifier::external_body]\n' + anchor))
+                with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
+                    audit(self.root)
+                path.write_text(source)
     def test_unchecked_ledger_view_is_rejected(self):
         path = self.root / 'stockfoil/src/ledger/mod.rs'
         source = path.read_text()
@@ -1532,7 +1578,7 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_unchecked_history_binding_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/mod.rs'
+        path = self.root / 'stockfoil/src/materialize/core.rs'
         original = path.read_text()
         anchor = '    pub(crate) fn check_history('
         self.assertIn(anchor, original)
@@ -1555,7 +1601,7 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_unchecked_correction_restart_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/corrections.rs'
+        path = self.root / 'stockfoil/src/materialize/feedback.rs'
         source = path.read_text()
         self.assertIn('    pub(crate) fn restart_from(', source)
         path.write_text(source.replace('    pub(crate) fn restart_from(', '    #[verifier::external_body]\n    pub(crate) fn restart_from('))

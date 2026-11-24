@@ -35,7 +35,7 @@ impl History {
             self.topology.nodes_view()[self.read_state().hashes[h]@ as int].admitted)
     }
     /// Whether `hash` is authenticated history (not merely a local draft).
-    pub fn is_admitted(&self, hash: &CommitHash) -> (out: bool)
+    pub(crate) fn is_admitted_checked(&self, hash: &CommitHash) -> (out: bool)
         ensures out == self.admitted_hashes().contains(*hash),
     {
         proof { self.representation(); self.topology.established(); self.topology.hash_facts(); }

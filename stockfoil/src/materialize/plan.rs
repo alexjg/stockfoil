@@ -111,7 +111,7 @@ impl Materialization {
                 &self.checkpoint.cursor_view().target_view())
     }
 
-    pub fn is_current(&self, ledger: &Ledger) -> (out: bool)
+    pub(crate) fn is_current_checked(&self, ledger: &Ledger) -> (out: bool)
         ensures out == self.current(ledger),
     {
         proof { self.representation(); self.checkpoint.representation(); }
@@ -269,7 +269,7 @@ impl Materialization {
 
     /// Plan at most `budget` source records (a reset consumes one slot).
     /// Payload bytes stay in your storage. Zero budget is an error.
-    pub fn plan(&mut self, ledger: &Ledger, budget: usize)
+    pub(crate) fn plan_checked(&mut self, ledger: &Ledger, budget: usize)
         -> (out: Result<Option<Batch>, Error>)
         ensures old(self).counters_consistent() ==> final(self).counters_consistent(),
             old(self).checkpoint_consistent() ==> final(self).checkpoint_consistent(),

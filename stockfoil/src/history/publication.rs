@@ -60,7 +60,7 @@ impl History {
     pub closed spec fn epoch_view(&self) -> u64 { self.epoch }
     pub(crate) proof fn epoch_facts(&self) ensures self.epoch_view() == self.epoch, {}
     /// Increments when history changes; dependency waiters can retry after it changes.
-    pub fn epoch(&self) -> (out:u64) ensures out == self.epoch_view(), { self.epoch }
+    pub(crate) fn epoch_checked(&self) -> (out:u64) ensures out == self.epoch_view(), { self.epoch }
 
     /// Check the publication counter while the history is still untouched.
     pub(crate) fn require_publication_epoch(&self) -> (out: Result<(), Error>)
@@ -100,7 +100,7 @@ impl History {
         ensures e matches Error::MissingParent(h) && self.first_missing(parents,h),
     {}
     /// Every parent must be delivered. Parent order and repetitions are part of identity.
-    pub fn begin_commit(&self,author:Author,parents:Vec<CommitHash>) -> (out:Result<CommitBuilder,Error>)
+    pub(crate) fn begin_commit_checked(&self,author:Author,parents:Vec<CommitHash>) -> (out:Result<CommitBuilder,Error>)
         ensures match out {
             Ok(builder) => builder.author_view() == author && builder.parents_view() == parents@ && builder.payload_view().len() == 0
                 && forall|i:int| 0 <= i < parents.len() ==> self.known(parents[i]),
@@ -230,7 +230,7 @@ impl History {
     /// Duplicate hashes retain the original record and payload ID, even if the
     /// supplied metadata differs. Missing parents and exhausted counters return
     /// errors without publishing a node or changing the epoch.
-    pub fn publish_commit(&mut self,prepared:Prepared,payload:PayloadId) -> (out:Result<Delivered,Error>)
+    pub(crate) fn publish_commit_checked(&mut self,prepared:Prepared,payload:PayloadId) -> (out:Result<Delivered,Error>)
         ensures old(self).admission_safe() && old(self).replay_grounded() ==> final(self).replay_grounded(),
             final(self).publish_outcome(old(self),&prepared,payload,out),
             old(self).stored_depths_valid() ==> final(self).stored_depths_valid(),

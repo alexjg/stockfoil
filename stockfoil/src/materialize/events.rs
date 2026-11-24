@@ -26,43 +26,6 @@ impl Default for Counts {
     { Self { delivered: 0, activated: 0, retracted: 0, rejected: 0, rebuilt: false } }
 }
 
-impl History {
-    pub(crate) open spec fn event_author(&self, hash: CommitHash) -> Author {
-        self.owners_view()[self.read_state().labels[self.read_state().hashes[hash]@ as int] as int]
-    }
-    pub(crate) open spec fn event_parents(&self, hash: CommitHash) -> Seq<CommitHash> {
-        let nodes = self.topology.nodes_view();
-        crate::history::storage::parents(nodes[self.read_state().hashes[hash]@ as int], self.topology.ids_view())
-            .map(|i: int, p: crate::history::clock::NodeIdx| nodes[p@ as int].hash)
-    }
-    pub(crate) fn event_metadata(&self, hash: &CommitHash) -> (out: (Author, Vec<CommitHash>))
-        requires self.known(*hash),
-        ensures out.0 == self.event_author(*hash), out.1@ == self.event_parents(*hash),
-    {
-        proof { self.representation(); self.topology.established(); self.topology.metadata_facts(); }
-        let idx = self.topology.by_hash().get(hash).unwrap();
-        let nodes = self.topology.nodes();
-        let node = &nodes[idx.index()];
-        let author = self.topology.chain_authors()[node.chain as usize];
-        let ids = self.topology.parent_ids();
-        let mut parents = Vec::with_capacity(node.parents_len as usize);
-        let mut i = 0usize;
-        while i < node.parents_len as usize
-            invariant i <= node.parents_len, parents.len() == i,
-                nodes@ == self.topology.nodes_view(), ids@ == self.topology.ids_view(),
-                *node == nodes[self.read_state().hashes[*hash]@ as int],
-                node.parents_start + node.parents_len <= ids.len(),
-                forall|j: int| node.parents_start <= j < node.parents_start + node.parents_len ==> ids[j]@ < nodes.len(),
-                forall|j: int| 0 <= j < i ==> parents[j] == self.event_parents(*hash)[j],
-            decreases node.parents_len - i,
-        {
-            parents.push(nodes[ids[node.parents_start + i].index()].hash);
-            i += 1;
-        }
-        assert(parents@ =~= self.event_parents(*hash));
-        (author, parents)
-    }
-}
 
 pub(crate) open spec fn rejected(checkpoint: &Checkpoint, history: &History, hash: CommitHash) -> bool {
     checkpoint.rejected_view().contains_key(hash) || exists|root: CommitHash|
