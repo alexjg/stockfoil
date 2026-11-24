@@ -115,56 +115,53 @@ impl CommitBuilder {
 } // verus!
 
 #[cfg(not(verus_keep_ghost))]
-mod native {
-    use crate::meta::CommitHasher;
-    use crate::{Author, CommitHash, Error};
+use crate::{Error, meta::CommitHasher};
 
-    /// Checks that canonical bytes read back from storage are a delivered
-    /// commit's payload. Created by [`History::check_payload`](crate::History::check_payload).
-    pub struct PayloadCheck {
+/// Checks that canonical bytes read back from storage are a delivered
+/// commit's payload. Created by [`History::check_payload`](crate::History::check_payload).
+#[cfg(not(verus_keep_ghost))]
+pub struct PayloadCheck {
+    commit: CommitHash,
+    author: Author,
+    hasher: CommitHasher,
+    payload: blake3::Hasher,
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl PayloadCheck {
+    pub(crate) fn new(
         commit: CommitHash,
         author: Author,
-        hasher: CommitHasher,
-        payload: blake3::Hasher,
+        parents: impl ExactSizeIterator<Item = CommitHash>,
+    ) -> Self {
+        let mut hasher = CommitHasher::new(parents.len());
+        for parent in parents {
+            hasher.parent(&parent);
+        }
+        Self {
+            commit,
+            author,
+            hasher,
+            payload: blake3::Hasher::new(),
+        }
     }
 
-    impl PayloadCheck {
-        pub(crate) fn new(
-            commit: CommitHash,
-            author: Author,
-            parents: impl ExactSizeIterator<Item = CommitHash>,
-        ) -> Self {
-            let mut hasher = CommitHasher::new(parents.len());
-            for parent in parents {
-                hasher.parent(&parent);
-            }
-            Self {
-                commit,
-                author,
-                hasher,
-                payload: blake3::Hasher::new(),
-            }
-        }
+    pub(crate) fn commit(&self) -> CommitHash {
+        self.commit
+    }
 
-        pub(crate) fn commit(&self) -> CommitHash {
-            self.commit
-        }
+    /// Append canonical payload bytes. The caller chooses the chunking.
+    pub fn update(&mut self, canonical: &[u8]) {
+        self.payload.update(canonical);
+    }
 
-        /// Append canonical payload bytes. The caller chooses the chunking.
-        pub fn update(&mut self, canonical: &[u8]) {
-            self.payload.update(canonical);
-        }
-
-        /// [`Error::CorruptPayload`] unless the bytes reproduce the commit hash.
-        pub fn finish(self) -> Result<(), Error> {
-            let payload: [u8; 32] = self.payload.finalize().into();
-            if self.hasher.finish(&self.author, &payload) == self.commit {
-                Ok(())
-            } else {
-                Err(Error::CorruptPayload(self.commit))
-            }
+    /// [`Error::CorruptPayload`] unless the bytes reproduce the commit hash.
+    pub fn finish(self) -> Result<(), Error> {
+        let payload: [u8; 32] = self.payload.finalize().into();
+        if self.hasher.finish(&self.author, &payload) == self.commit {
+            Ok(())
+        } else {
+            Err(Error::CorruptPayload(self.commit))
         }
     }
 }
-#[cfg(not(verus_keep_ghost))]
-pub use native::PayloadCheck;

@@ -352,138 +352,140 @@ impl<C:Codec> Document<C> {
 } // verus!
 
 #[cfg(not(verus_keep_ghost))]
-mod native {
-    use super::*;
-    use crate::ledger::{ExportedItem, public_export_error};
-    use crate::{Bytes, ExportCursor, Heads, Limits, WritePermissions};
+use crate::ledger::{ExportedItem, public_export_error};
+#[cfg(not(verus_keep_ghost))]
+use crate::{Bytes, ExportCursor, Heads, Limits, WritePermissions};
 
-    impl<C: Codec> Document<C> {
-        pub fn new(codec: C, author: Author) -> Self {
-            let format = codec.format().clone();
-            Self::empty_with_format(codec, format, author)
-        }
-        pub fn with_permissions(mut self, permissions: WritePermissions) -> Self {
-            self.ledger.set_permissions(permissions);
-            self
-        }
-        pub fn with_limits(mut self, limits: Limits) -> Self {
-            self.ledger = self.ledger.with_limits(limits);
-            self
-        }
-        pub fn with_max_parked(mut self, max: usize) -> Self {
-            self.ledger = self.ledger.with_max_parked(max);
-            self
-        }
-        /// Primarily for policy and queries. Raw commits/admissions bypass the
-        /// payload table: use document methods for operations involving bytes.
-        pub fn ledger_mut(&mut self) -> &mut Ledger {
-            &mut self.ledger
-        }
-        pub fn codec(&self) -> &C {
-            &self.codec
-        }
-        pub fn author(&self) -> Author {
-            self.ledger.author()
-        }
-        pub fn heads(&self, which: Heads) -> Vec<CommitHash> {
-            self.ledger.heads(which)
-        }
-        pub fn permissions(&self) -> &WritePermissions {
-            self.ledger.permissions()
-        }
-        pub fn set_permissions(&mut self, permissions: WritePermissions) {
-            self.ledger.set_permissions(permissions);
-        }
-        pub fn drafts(&self) -> impl Iterator<Item = Draft> + '_ {
-            self.ledger.drafts()
-        }
-        pub fn has_drafts(&self) -> bool {
-            self.ledger.has_drafts()
-        }
-        pub fn payload(&self, hash: &CommitHash) -> Result<Bytes, Error> {
-            let id = self
-                .ledger
-                .payload_id(hash)
-                .ok_or(Error::UnknownCommit(*hash))?;
-            self.payload_by_id(id)
-        }
-        pub fn sign_drafts(&mut self, signer: &impl Signer) -> Result<Signed, Error> {
-            self.sign_drafts_checked(signer)
-        }
-        pub fn attach_signature(
-            &mut self,
-            draft: &Draft,
-            signature: Signature,
-        ) -> Result<Signed, Error> {
-            self.attach_signature_checked(draft, signature)
-        }
-        /// Verify, admit or park one item. Staging is shared for identical duplicate
-        /// parked copies; admission, failure and eviction release their staging references.
-        pub fn receive(&mut self, item: &[u8]) -> Result<Received, Error> {
-            self.receive_checked(item)
-        }
-        /// Encode from an owned plan with only a short borrow of the document.
-        /// The caller can then await storage/network I/O and keep editing before
-        /// acknowledging the plan; no document borrow has to cross that await.
-        pub fn export_item(
-            &self,
-            plan: &ExportPlan,
-            index: usize,
-        ) -> Result<(ExportedItem, Vec<u8>), Error> {
-            match self.export_item_checked(plan, index) {
-                Ok((export, bytes)) => Ok((export.item, bytes)),
-                Err(DocumentExportError::Envelope(error)) => Err(public_export_error(error)),
-                Err(DocumentExportError::Payload(error)) => Err(error),
-                Err(DocumentExportError::Codec(error)) => Err(Error::Codec(error.to_string())),
-            }
-        }
-
-        /// Plan an incrementally replayable export. See [`crate::History::export`].
-        pub fn export(&self, cursor: &ExportCursor) -> Export<'_, C> {
-            Export {
-                document: self,
-                plan: self.ledger.export(cursor),
-            }
-        }
+#[cfg(not(verus_keep_ghost))]
+impl<C: Codec> Document<C> {
+    pub fn new(codec: C, author: Author) -> Self {
+        let format = codec.format().clone();
+        Self::empty_with_format(codec, format, author)
     }
-    impl<C: Codec> MemoryDecoder for C {
-        fn decode(&self, meta: &crate::BundleMeta, input: &[u8]) -> Result<Vec<Bytes>, Error> {
-            Codec::decode(self, meta, input).map_err(|error| Error::Codec(error.to_string()))
+    pub fn with_permissions(mut self, permissions: WritePermissions) -> Self {
+        self.ledger.set_permissions(permissions);
+        self
+    }
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.ledger = self.ledger.with_limits(limits);
+        self
+    }
+    pub fn with_max_parked(mut self, max: usize) -> Self {
+        self.ledger = self.ledger.with_max_parked(max);
+        self
+    }
+    /// Primarily for policy and queries. Raw commits/admissions bypass the
+    /// payload table: use document methods for operations involving bytes.
+    pub fn ledger_mut(&mut self) -> &mut Ledger {
+        &mut self.ledger
+    }
+    pub fn codec(&self) -> &C {
+        &self.codec
+    }
+    pub fn author(&self) -> Author {
+        self.ledger.author()
+    }
+    pub fn heads(&self, which: Heads) -> Vec<CommitHash> {
+        self.ledger.heads(which)
+    }
+    pub fn permissions(&self) -> &WritePermissions {
+        self.ledger.permissions()
+    }
+    pub fn set_permissions(&mut self, permissions: WritePermissions) {
+        self.ledger.set_permissions(permissions);
+    }
+    pub fn drafts(&self) -> impl Iterator<Item = Draft> + '_ {
+        self.ledger.drafts()
+    }
+    pub fn has_drafts(&self) -> bool {
+        self.ledger.has_drafts()
+    }
+    pub fn payload(&self, hash: &CommitHash) -> Result<Bytes, Error> {
+        let id = self
+            .ledger
+            .payload_id(hash)
+            .ok_or(Error::UnknownCommit(*hash))?;
+        self.payload_by_id(id)
+    }
+    pub fn sign_drafts(&mut self, signer: &impl Signer) -> Result<Signed, Error> {
+        self.sign_drafts_checked(signer)
+    }
+    pub fn attach_signature(
+        &mut self,
+        draft: &Draft,
+        signature: Signature,
+    ) -> Result<Signed, Error> {
+        self.attach_signature_checked(draft, signature)
+    }
+    /// Verify, admit or park one item. Staging is shared for identical duplicate
+    /// parked copies; admission, failure and eviction release their staging references.
+    pub fn receive(&mut self, item: &[u8]) -> Result<Received, Error> {
+        self.receive_checked(item)
+    }
+    /// Encode from an owned plan with only a short borrow of the document.
+    /// The caller can then await storage/network I/O and keep editing before
+    /// acknowledging the plan; no document borrow has to cross that await.
+    pub fn export_item(
+        &self,
+        plan: &ExportPlan,
+        index: usize,
+    ) -> Result<(ExportedItem, Vec<u8>), Error> {
+        match self.export_item_checked(plan, index) {
+            Ok((export, bytes)) => Ok((export.item, bytes)),
+            Err(DocumentExportError::Envelope(error)) => Err(public_export_error(error)),
+            Err(DocumentExportError::Payload(error)) => Err(error),
+            Err(DocumentExportError::Codec(error)) => Err(Error::Codec(error.to_string())),
         }
     }
 
-    /// A captured in-memory export, acknowledged only after the destination has it.
-    pub struct Export<'a, C: Codec> {
-        document: &'a Document<C>,
-        plan: ExportPlan,
-    }
-    impl<C: Codec> Export<'_, C> {
-        pub fn len(&self) -> usize {
-            self.plan.len()
-        }
-        pub fn is_empty(&self) -> bool {
-            self.plan.is_empty()
-        }
-        pub fn item(&self, index: usize) -> Result<(ExportedItem, Vec<u8>), Error> {
-            self.document.export_item(&self.plan, index)
-        }
-        pub fn acknowledge(&mut self, index: usize) -> Result<(), Error> {
-            self.plan.acknowledge(index)
-        }
-        pub fn cursor(&self) -> ExportCursor {
-            self.plan.cursor()
-        }
-        pub fn plan(&self) -> &ExportPlan {
-            &self.plan
-        }
-        /// Release the document borrow while keeping a captured, acknowledgeable plan.
-        pub fn into_plan(self) -> ExportPlan {
-            self.plan
+    /// Plan an incrementally replayable export. See [`crate::History::export`].
+    pub fn export(&self, cursor: &ExportCursor) -> Export<'_, C> {
+        Export {
+            document: self,
+            plan: self.ledger.export(cursor),
         }
     }
 }
+
 #[cfg(not(verus_keep_ghost))]
-pub use native::Export;
+impl<C: Codec> MemoryDecoder for C {
+    fn decode(&self, meta: &crate::BundleMeta, input: &[u8]) -> Result<Vec<Bytes>, Error> {
+        Codec::decode(self, meta, input).map_err(|error| Error::Codec(error.to_string()))
+    }
+}
+
+/// A captured in-memory export, acknowledged only after the destination has it.
+#[cfg(not(verus_keep_ghost))]
+pub struct Export<'a, C: Codec> {
+    document: &'a Document<C>,
+    plan: ExportPlan,
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl<C: Codec> Export<'_, C> {
+    pub fn len(&self) -> usize {
+        self.plan.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.plan.is_empty()
+    }
+    pub fn item(&self, index: usize) -> Result<(ExportedItem, Vec<u8>), Error> {
+        self.document.export_item(&self.plan, index)
+    }
+    pub fn acknowledge(&mut self, index: usize) -> Result<(), Error> {
+        self.plan.acknowledge(index)
+    }
+    pub fn cursor(&self) -> ExportCursor {
+        self.plan.cursor()
+    }
+    pub fn plan(&self) -> &ExportPlan {
+        &self.plan
+    }
+    /// Release the document borrow while keeping a captured, acknowledgeable plan.
+    pub fn into_plan(self) -> ExportPlan {
+        self.plan
+    }
+}
 
 #[cfg(test)]
 mod publication_tests {

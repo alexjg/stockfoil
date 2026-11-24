@@ -1,6 +1,12 @@
-//! Replica's mutation/update ordering. The graph and payload mutation is
-//! complete before application code is called; no update error rolls it back.
+//! In-memory document and working-copy state driven together.
+//!
+//! Each mutation completes on the document before application state is updated;
+//! an application update error does not roll back the recorded commit, receipt,
+//! or permission change.
+#[cfg(not(verus_keep_ghost))]
+use crate::{Author, Export, ExportCursor, Follow};
 use crate::{
+    codec::Codec,
     commit_hash::CommitHash,
     document::Document,
     document::receive::MemoryDecoder,
@@ -42,11 +48,30 @@ use verus_proofs::{edit_preserves_local_frame, target_parent_slots};
 
 verus! {
 
+/// An in-memory document and one working-copy state, kept current after
+/// successful mutations. Application failures may poison its driver: restore
+/// or rebuild before using that state again. Additional checkouts use
+/// independent materialization planners.
+///
+/// Driving methods return [`DriveError`], preserving materializer errors.
+/// They are not transactions: a commit, receipt or policy change can already
+/// be recorded when updating application state fails. Restore or rebuild the
+/// state rather than blindly repeating the mutation.
+pub struct Replica<C: Codec, M: Materializer> {
+    pub(crate) document: Document<C>,
+    pub(crate) state: M,
+    pub(crate) working: Materialization,
+}
+
 /// Update only for a successful Document operation. Borrow the resulting
 /// Document immutably, even on the application-error branch.
 #[verifier::spinoff_prover]
-fn finish_mutation<C,M: Materializer,T>(document: &Document<C>, working: &mut Materialization,
-    state: &mut M, mutation: Result<T, Error>) -> (out: Result<(T, Progress), DriveError<M::Error>>)
+fn finish_mutation<C, M: Materializer, T>(
+    document: &Document<C>,
+    working: &mut Materialization,
+    state: &mut M,
+    mutation: Result<T, Error>,
+) -> (out: Result<(T, Progress), DriveError<M::Error>>)
     ensures after_mutation(document, old(working), final(working), *old(state), *final(state), mutation, out),
         out is Ok ==> up_to_date(final(working), document),
         !(out matches Err(DriveError::Edit(_))),
@@ -60,291 +85,266 @@ fn finish_mutation<C,M: Materializer,T>(document: &Document<C>, working: &mut Ma
     out
 }
 
-#[verifier::spinoff_prover]
-pub(crate) fn receive<C: MemoryDecoder,M: Materializer>(document: &mut Document<C>, working: &mut Materialization,
-    state: &mut M, item: &[u8], #[cfg(verus_keep_ghost)] Ghost(budget): Ghost<DrainBudget>)
-    -> (out: Result<(Received, Progress), DriveError<M::Error>>)
-    requires old(document).memory_ingress_ready(budget),
-    ensures exists|received: Result<Received, Error>| final(document).memory_receive_outcome(old(document), received, budget)
-        && after_mutation(final(document), old(working), final(working), *old(state), *final(state), received, out),
-        out is Ok ==> up_to_date(final(working), final(document)),
-{
-    let received = document.receive_checked(item, #[cfg(verus_keep_ghost)] { Ghost(budget) });
-    finish_mutation(document, working, state, received)
-}
+impl<C: Codec, M: Materializer> Replica<C, M> {
+    pub fn from_parts(document: Document<C>, state: M, working: Materialization) -> (out: Self)
+        ensures out.document_view() == document, out.state_view() == state, out.working_view() == working,
+    {
+        Self { document, state, working }
+    }
 
-#[verifier::spinoff_prover]
-pub(crate) fn sign_drafts<C,M: Materializer>(document: &mut Document<C>, working: &mut Materialization,
-    state: &mut M, signer: &impl Signer, #[cfg(verus_keep_ghost)] Ghost(budget): Ghost<DrainBudget>)
-    -> (out: Result<Signed, DriveError<M::Error>>)
-    requires old(document).memory_sign_ready(budget),
-    ensures final(document).memory_sign_outcome(old(document), budget),
-        signing_update(final(document), old(working), final(working), *old(state), *final(state), out),
-        out is Ok ==> up_to_date(final(working), final(document)),
-        !(out matches Err(DriveError::Edit(_))),
-{
-    let signed = document.sign_drafts_checked(signer, #[cfg(verus_keep_ghost)] { Ghost(budget) });
-    let driven = finish_mutation(document, working, state, signed);
-    match driven { Ok((value, _)) => Ok(value), Err(error) => Err(error) }
-}
+    pub fn into_parts(self) -> (out: (Document<C>, M, Materialization))
+        ensures out == (self.document_view(), self.state_view(), self.working_view()),
+    {
+        (self.document, self.state, self.working)
+    }
 
-#[verifier::spinoff_prover]
-pub(crate) fn commit<C,M: Materializer>(document: &mut Document<C>, working: &mut Materialization,
-    state: &mut M, canonical: &[u8]) -> (out: Result<Draft, DriveError<M::Error>>)
-    ensures exists|draft: Result<Draft, Error>, driven: Result<(Draft, Progress), DriveError<M::Error>>|
-        final(document).document_commit_outcome(old(document), canonical, None, draft)
-        && after_mutation(final(document), old(working), final(working), *old(state), *final(state), draft, driven)
-        && out == without_progress(driven),
-        out is Ok ==> up_to_date(final(working), final(document)),
-{
-    let draft = document.commit(canonical, None);
-    let driven = finish_mutation(document, working, state, draft);
-    match driven { Ok((value, _)) => Ok(value), Err(error) => Err(error) }
-}
+    pub fn state(&self) -> (out: &M)
+        ensures *out == self.state_view(),
+    {
+        &self.state
+    }
 
-#[verifier::spinoff_prover]
-pub(crate) fn set_permissions<C,M: Materializer>(document: &mut Document<C>, working: &mut Materialization,
-    state: &mut M, permissions: WritePermissions) -> (out: Result<Progress, DriveError<M::Error>>)
-    requires old(document).ledger_view().policy_update_fits(&permissions),
-    ensures final(document).ledger_view().policy_update(&old(document).ledger_view(), &permissions),
-        final(document).codec == old(document).codec && final(document).storage == old(document).storage,
-        final(working).update_outcome(old(working), final(document), *old(state), *final(state), out),
-        out is Ok ==> up_to_date(final(working), final(document)),
-{
-    proof { old(document).representation(); document.representation(); }
-    document.ledger.set_permissions(permissions);
-    proof { document.representation(); }
-    working.update(document, state)
-}
+    pub fn heads(&self) -> (out: &[CommitHash])
+        ensures out@ == self.working_view().checkpoint_view().cursor_view().target_view().heads_view(),
+    {
+        self.working.heads()
+    }
 
-#[verifier::spinoff_prover]
-pub(crate) fn change_draft<C,M: Materializer,E>(document: &mut Document<C>, working: &mut Materialization,
-    state: &mut M, edit: impl FnOnce(&mut M) -> Result<Option<Vec<u8>>, E>)
-    -> (out: Result<Option<Draft>, DriveError<M::Error,E>>)
-    requires forall|r: &mut M| call_requires(edit, (r,)),
-    ensures change_draft_outcome(old(document), final(document), old(working), final(working), *old(state), *final(state), edit, out),
-        out is Ok ==> final(document).local_edit_frame(old(document),
-            edit_parent_slots(&old(document).ledger_view().history_view(), &old(working).checkpoint_view().follow_view())),
-        (out matches Ok(Some(_))) ==> final(working).current(&final(document).ledger_view()) && final(working).dirty_view(),
-{
-    let ghost before = *working;
-    let ghost original = *document;
-    let ghost initial = *state;
-    let ghost follow = before.checkpoint_view().follow_view();
-    if !working.is_current(document.ledger()) {
-        let update = working.update(document, state);
-        let ghost ready = *working;
-        let ghost synced = *state;
-        if let Err(error) = update {
-            let out = Err(error.with_edit_error());
-            assert(change_draft_outcome(&original, document, &before, working, initial, *state, edit, out));
+    pub fn document(&self) -> (out: &Document<C>)
+        ensures *out == self.document_view(),
+    {
+        &self.document
+    }
+
+    /// Mutations through this escape hatch require a subsequent `update`.
+    pub fn document_mut(&mut self) -> (out: &mut Document<C>)
+        ensures *out == old(self).document_view(),
+            final(self).document_view() == *final(out),
+            final(self).state_view() == old(self).state_view(),
+            final(self).working_view() == old(self).working_view(),
+    {
+        &mut self.document
+    }
+
+    pub fn materialization(&self) -> (out: &Materialization)
+        ensures *out == self.working_view(),
+    {
+        &self.working
+    }
+
+    pub fn update(&mut self) -> (out: Result<Progress, DriveError<M::Error>>)
+        ensures final(self).update_post(old(self), out),
+    {
+        self.working.update(&self.document, &mut self.state)
+    }
+
+    #[verifier::spinoff_prover]
+    pub fn commit<'a>(&mut self, canonical: &'a [u8]) -> (out: Result<Draft, DriveError<M::Error>>)
+        ensures final(self).commit_post(old(self), canonical, out),
+    {
+        let ghost before = *self;
+        let draft = self.document.commit(canonical, None);
+        let ghost doc_after = self.document;
+        let driven = finish_mutation(&self.document, &mut self.working, &mut self.state, draft);
+        let out = match driven { Ok((value, _)) => Ok(value), Err(error) => Err(error) };
+        proof {
+            assert(self.document == doc_after);
+            assert(self.document.document_commit_outcome(&before.document, canonical, None, draft));
+            assert(after_mutation(&self.document, &before.working, &self.working, before.state, self.state, draft, driven));
+            assert(out == without_progress(driven));
+        }
+        out
+    }
+
+    #[verifier::spinoff_prover]
+    pub fn set_permissions(&mut self, permissions: WritePermissions) -> (out: Result<Progress, DriveError<M::Error>>)
+        requires old(self).document_view().ledger_view().policy_update_fits(&permissions),
+        ensures final(self).set_permissions_post(old(self), &permissions, out),
+    {
+        proof { old(self).document.representation(); }
+        self.document.ledger.set_permissions(permissions);
+        proof { self.document.representation(); }
+        self.working.update(&self.document, &mut self.state)
+    }
+
+    #[verifier::spinoff_prover]
+    pub fn change_draft<E>(
+        &mut self,
+        edit: impl FnOnce(&mut M) -> Result<Option<Vec<u8>>, E>,
+    ) -> (out: Result<Option<Draft>, DriveError<M::Error, E>>)
+        requires forall|r: &mut M| call_requires(edit, (r,)),
+        ensures final(self).change_draft_post(old(self), edit, out),
+    {
+        let ghost before = self.working;
+        let ghost original = self.document;
+        let ghost initial = self.state;
+        let ghost follow = before.checkpoint_view().follow_view();
+        if !self.working.is_current(self.document.ledger()) {
+            let update = self.working.update(&self.document, &mut self.state);
+            let ghost ready = self.working;
+            let ghost synced = self.state;
+            if let Err(error) = update {
+                let out = Err(error.with_edit_error());
+                assert(change_draft_outcome(&original, &self.document, &before, &self.working, initial, self.state, edit, out));
+                return out;
+            }
+            let out = self.working.change(&mut self.document, &mut self.state, edit);
+            assert(change_draft_outcome(&original, &self.document, &before, &self.working, initial, self.state, edit, out));
+            proof { if out is Ok { edit_preserves_local_frame(&original, &self.document, &ready, &self.working, synced, self.state, edit, out, &follow); } }
+            out
+        } else {
+            let out = self.working.change(&mut self.document, &mut self.state, edit);
+            proof { if out is Ok { edit_preserves_local_frame(&original, &self.document, &before, &self.working, initial, self.state, edit, out, &follow); } }
+            out
+        }
+    }
+
+    #[verifier::spinoff_prover]
+    pub(crate) fn receive_checked(
+        &mut self,
+        item: &[u8],
+        #[cfg(verus_keep_ghost)] Ghost(budget): Ghost<DrainBudget>,
+    ) -> (out: Result<(Received, Progress), DriveError<M::Error>>)
+        where C: MemoryDecoder
+        requires old(self).document.memory_ingress_ready(budget),
+        ensures exists|received: Result<Received, Error>| final(self).document.memory_receive_outcome(&old(self).document, received, budget)
+                && after_mutation(&final(self).document, &old(self).working, &final(self).working, old(self).state, final(self).state, received, out),
+            out is Ok ==> up_to_date(&final(self).working, &final(self).document),
+    {
+        let ghost before = *self;
+        let received = self.document.receive_checked(item, #[cfg(verus_keep_ghost)] { Ghost(budget) });
+        let out = finish_mutation(&self.document, &mut self.working, &mut self.state, received);
+        proof {
+            assert(self.document.memory_receive_outcome(&before.document, received, budget));
+            assert(after_mutation(&self.document, &before.working, &self.working, before.state, self.state, received, out));
+        }
+        out
+    }
+
+    #[verifier::spinoff_prover]
+    pub(crate) fn sign_drafts_checked(
+        &mut self,
+        signer: &impl Signer,
+        #[cfg(verus_keep_ghost)] Ghost(budget): Ghost<DrainBudget>,
+    ) -> (out: Result<Signed, DriveError<M::Error>>)
+        requires old(self).document.memory_sign_ready(budget),
+        ensures final(self).document.memory_sign_outcome(&old(self).document, budget),
+            signing_update(&final(self).document, &old(self).working, &final(self).working, old(self).state, final(self).state, out),
+            out is Ok ==> up_to_date(&final(self).working, &final(self).document),
+            !(out matches Err(DriveError::Edit(_))),
+    {
+        let signed = self.document.sign_drafts_checked(signer, #[cfg(verus_keep_ghost)] { Ghost(budget) });
+        let driven = finish_mutation(&self.document, &mut self.working, &mut self.state, signed);
+        match driven { Ok((value, _)) => Ok(value), Err(error) => Err(error) }
+    }
+
+    /// A local append has a separate proof-only reserve; it cannot spend the
+    /// reserve assigned to a parked age. Even a no-op edit can sign earlier drafts.
+    #[verifier::spinoff_prover]
+    pub(crate) fn change_checked<E, S: Signer>(
+        &mut self,
+        signer: &S,
+        edit: impl FnOnce(&mut M) -> Result<Option<Vec<u8>>, E>,
+        #[cfg(verus_keep_ghost)] Ghost(budget): Ghost<DrainBudget>,
+    ) -> (out: Result<Option<CommitHash>, DriveError<M::Error, E>>)
+        requires old(self).document.memory_sign_ready(budget),
+            old(self).document.edit_headroom(budget, edit_parent_slots(&old(self).document.ledger_view().history_view(),
+                &old(self).working.checkpoint_view().follow_view())),
+            forall|r: &mut M| call_requires(edit, (r,)),
+        ensures exists|author: Author| call_ensures(S::author, (signer,), author)
+            && change_outcome(&old(self).document, &final(self).document, &old(self).working, &final(self).working, old(self).state, final(self).state, edit, author, budget, out),
+            out is Ok ==> up_to_date(&final(self).working, &final(self).document) && final(self).document.memory_sign_ready(budget),
+    {
+        let ghost original = self.document;
+        let ghost before = self.working;
+        let ghost initial = self.state;
+        let author_fn = S::author;
+        let author = author_fn(signer);
+        if !author.same_as(&self.document.ledger.author()) {
+            let out = Err(DriveError::Stockfoil(Error::Protocol("signer differs from local author")));
+            assert(change_outcome(&original, &self.document, &before, &self.working, initial, self.state, edit, author, budget, out));
             return out;
         }
-        let out = working.change(document, state, edit);
-        assert(change_draft_outcome(&original, document, &before, working, initial, *state, edit, out));
-        proof { if out is Ok { edit_preserves_local_frame(&original, document, &ready, working, synced, *state, edit, out, &follow); } }
-        out
-    } else {
-        let out = working.change(document, state, edit);
-        proof { if out is Ok { edit_preserves_local_frame(&original, document, &before, working, initial, *state, edit, out, &follow); } }
-        out
-    }
-}
 
-/// A local append has a separate proof-only reserve; it cannot spend the
-/// reserve assigned to a parked age. Even a no-op edit can sign earlier drafts.
-#[verifier::spinoff_prover]
-pub(crate) fn change<C,M: Materializer,E,S: Signer>(document: &mut Document<C>, working: &mut Materialization,
-    state: &mut M, signer: &S, edit: impl FnOnce(&mut M) -> Result<Option<Vec<u8>>, E>,
-    #[cfg(verus_keep_ghost)] Ghost(budget): Ghost<DrainBudget>) -> (out: Result<Option<CommitHash>, DriveError<M::Error,E>>)
-    requires old(document).memory_sign_ready(budget),
-        old(document).edit_headroom(budget, edit_parent_slots(&old(document).ledger_view().history_view(),
-            &old(working).checkpoint_view().follow_view())),
-        forall|r: &mut M| call_requires(edit, (r,)),
-    ensures exists|author: Author| call_ensures(S::author, (signer,), author)
-        && change_outcome(old(document), final(document), old(working), final(working), *old(state), *final(state), edit, author, budget, out),
-        out is Ok ==> up_to_date(final(working), final(document)) && final(document).memory_sign_ready(budget),
-{
-    let ghost original = *document;
-    let ghost before = *working;
-    let ghost initial = *state;
-    let author_fn = S::author;
-    let author = author_fn(signer);
-    if !author.same_as(&document.ledger.author()) {
-        let out = Err(DriveError::Stockfoil(Error::Protocol("signer differs from local author")));
-        assert(change_outcome(&original, document, &before, working, initial, *state, edit, author, budget, out));
-        return out;
+        let result = self.change_draft(edit);
+        let ghost edited = self.document;
+        let ghost ready = self.working;
+        let ghost after_edit = self.state;
+        let draft = match result {
+            Err(error) => {
+                let out = Err(error);
+                assert(change_outcome(&original, &self.document, &before, &self.working, initial, self.state, edit, author, budget, out));
+                return out;
+            },
+            Ok(draft) => draft,
+        };
+        proof {
+            let slots = edit_parent_slots(&original.ledger_view().history_view(), &before.checkpoint_view().follow_view());
+            self.document.fund_edit_handoff(&original, budget, slots);
+        }
+        let signed = self.sign_drafts_checked(signer, #[cfg(verus_keep_ghost)] { Ghost(budget) });
+        let out = match signed {
+            Err(error) => Err(error.with_edit_error()),
+            Ok(_) => Ok(match draft { Some(d) => Some(d.hash), None => None }),
+        };
+        assert(change_outcome(&original, &self.document, &before, &self.working, initial, self.state, edit, author, budget, out)) by {
+            assert(change_draft_outcome(&original, &edited, &before, &ready, initial, after_edit, edit, result));
+            assert(self.document.memory_sign_outcome(&edited, budget));
+            assert(signing_update(&self.document, &ready, &self.working, after_edit, self.state, signed));
+        }
+        out
     }
-
-    let result = change_draft(document, working, state, edit);
-    let ghost edited = *document;
-    let ghost ready = *working;
-    let ghost after_edit = *state;
-    let draft = match result {
-        Err(error) => {
-            let out = Err(error);
-            assert(change_outcome(&original, document, &before, working, initial, *state, edit, author, budget, out));
-            return out;
-        },
-        Ok(draft) => draft,
-    };
-    proof {
-        let slots = edit_parent_slots(&original.ledger_view().history_view(), &before.checkpoint_view().follow_view());
-        document.fund_edit_handoff(&original, budget, slots);
-    }
-    let signed = sign_drafts(document, working, state, signer, #[cfg(verus_keep_ghost)] { Ghost(budget) });
-    let out = match signed {
-        Err(error) => Err(error.with_edit_error()),
-        Ok(_) => Ok(match draft { Some(d) => Some(d.hash), None => None }),
-    };
-    assert(change_outcome(&original, document, &before, working, initial, *state, edit, author, budget, out)) by {
-        assert(change_draft_outcome(&original, &edited, &before, &ready, initial, after_edit, edit, result));
-        assert(document.memory_sign_outcome(&edited, budget));
-        assert(signing_update(document, &ready, working, after_edit, *state, signed));
-    }
-    out
 }
 
 } // verus!
 
 #[cfg(not(verus_keep_ghost))]
-mod native {
-    use super::*;
-    use crate::{
-        Author, Codec, CommitHash, Document, Draft, DriveError, Export, ExportCursor, Follow,
-        Materialization, Materializer, Progress, Received, Signed, Signer, WritePermissions,
-    };
-
-    /// An in-memory document and one working-copy state, kept current after
-    /// successful mutations. Application failures may poison its driver: restore
-    /// or rebuild before using that state again. Additional checkouts use
-    /// independent materialization planners.
-    ///
-    /// Driving methods return [`DriveError`], preserving materializer errors.
-    /// They are not transactions: a commit, receipt or policy change can already
-    /// be recorded when updating application state fails. Restore or rebuild the
-    /// state rather than blindly repeating the mutation.
-    pub struct Replica<C: Codec, M: Materializer> {
-        document: Document<C>,
-        state: M,
-        working: Materialization,
+impl<C: Codec, M: Materializer> Replica<C, M> {
+    /// `state` must be empty. No I/O, runtime, or synchronization is introduced.
+    pub fn new(codec: C, author: Author, state: M) -> Self {
+        let supports = state.supports_visibility_changes();
+        Self {
+            document: Document::new(codec, author),
+            state,
+            working: Materialization::new(Follow::Working, supports),
+        }
     }
-    impl<C: Codec, M: Materializer> Replica<C, M> {
-        /// `state` must be empty. No I/O, runtime, or synchronization is introduced.
-        pub fn new(codec: C, author: Author, state: M) -> Self {
-            let supports = state.supports_visibility_changes();
-            Self {
-                document: Document::new(codec, author),
-                state,
-                working: Materialization::new(Follow::Working, supports),
-            }
-        }
-        pub fn from_parts(document: Document<C>, state: M, working: Materialization) -> Self {
-            Self {
-                document,
-                state,
-                working,
-            }
-        }
-        pub fn into_parts(self) -> (Document<C>, M, Materialization) {
-            (self.document, self.state, self.working)
-        }
-        pub fn state(&self) -> &M {
-            &self.state
-        }
-        pub fn heads(&self) -> &[CommitHash] {
-            self.working.heads()
-        }
-        pub fn document(&self) -> &Document<C> {
-            &self.document
-        }
-        /// Mutations through this escape hatch require a subsequent `update`.
-        pub fn document_mut(&mut self) -> &mut Document<C> {
-            &mut self.document
-        }
-        pub fn materialization(&self) -> &Materialization {
-            &self.working
-        }
-        /// Rebuild from empty state, also the recovery path for a poisoned working copy.
-        pub fn rebuild(&mut self, state: M) -> Result<Progress, DriveError<M::Error>> {
-            self.working =
-                Materialization::new(Follow::Working, state.supports_visibility_changes());
-            self.state = state;
-            self.update()
-        }
-        pub fn update(&mut self) -> Result<Progress, DriveError<M::Error>> {
-            self.working.update(&self.document, &mut self.state)
-        }
-        pub fn change_draft<E: std::fmt::Display>(
-            &mut self,
-            edit: impl FnOnce(&mut M) -> Result<Option<Vec<u8>>, E>,
-        ) -> Result<Option<Draft>, DriveError<M::Error, E>> {
-            self::change_draft(&mut self.document, &mut self.working, &mut self.state, edit)
-        }
-        pub fn change<E: std::fmt::Display>(
-            &mut self,
-            signer: &impl Signer,
-            edit: impl FnOnce(&mut M) -> Result<Option<Vec<u8>>, E>,
-        ) -> Result<Option<CommitHash>, DriveError<M::Error, E>> {
-            self::change(
-                &mut self.document,
-                &mut self.working,
-                &mut self.state,
-                signer,
-                edit,
-            )
-        }
-        pub fn commit(&mut self, canonical: &[u8]) -> Result<Draft, DriveError<M::Error>> {
-            self::commit(
-                &mut self.document,
-                &mut self.working,
-                &mut self.state,
-                canonical,
-            )
-        }
-        pub fn sign_drafts(
-            &mut self,
-            signer: &impl Signer,
-        ) -> Result<Signed, DriveError<M::Error>> {
-            self::sign_drafts(
-                &mut self.document,
-                &mut self.working,
-                &mut self.state,
-                signer,
-            )
-        }
-        pub fn receive(
-            &mut self,
-            item: &[u8],
-        ) -> Result<(Received, Progress), DriveError<M::Error>> {
-            self::receive(&mut self.document, &mut self.working, &mut self.state, item)
-        }
-        pub fn set_permissions(
-            &mut self,
-            permissions: WritePermissions,
-        ) -> Result<Progress, DriveError<M::Error>> {
-            self::set_permissions(
-                &mut self.document,
-                &mut self.working,
-                &mut self.state,
-                permissions,
-            )
-        }
-        /// Plan an incrementally replayable export. See [`Document::export`].
-        pub fn export(&self, cursor: &ExportCursor) -> Export<'_, C> {
-            self.document.export(cursor)
-        }
-        pub fn checkout(
-            &self,
-            mut state: M,
-            follow: Follow,
-        ) -> Result<(M, Materialization), DriveError<M::Error>> {
-            let mut materialization =
-                Materialization::new(follow, state.supports_visibility_changes());
-            materialization.update(&self.document, &mut state)?;
-            Ok((state, materialization))
-        }
+
+    /// Rebuild from empty state, also the recovery path for a poisoned working copy.
+    pub fn rebuild(&mut self, state: M) -> Result<Progress, DriveError<M::Error>> {
+        self.working = Materialization::new(Follow::Working, state.supports_visibility_changes());
+        self.state = state;
+        self.update()
+    }
+
+    pub fn change<E: std::fmt::Display>(
+        &mut self,
+        signer: &impl Signer,
+        edit: impl FnOnce(&mut M) -> Result<Option<Vec<u8>>, E>,
+    ) -> Result<Option<CommitHash>, DriveError<M::Error, E>> {
+        self.change_checked(signer, edit)
+    }
+
+    pub fn sign_drafts(&mut self, signer: &impl Signer) -> Result<Signed, DriveError<M::Error>> {
+        self.sign_drafts_checked(signer)
+    }
+
+    pub fn receive(&mut self, item: &[u8]) -> Result<(Received, Progress), DriveError<M::Error>> {
+        self.receive_checked(item)
+    }
+
+    /// Plan an incrementally replayable export. See [`Document::export`].
+    pub fn export(&self, cursor: &ExportCursor) -> Export<'_, C> {
+        self.document.export(cursor)
+    }
+
+    pub fn checkout(
+        &self,
+        mut state: M,
+        follow: Follow,
+    ) -> Result<(M, Materialization), DriveError<M::Error>> {
+        let mut materialization = Materialization::new(follow, state.supports_visibility_changes());
+        materialization.update(&self.document, &mut state)?;
+        Ok((state, materialization))
     }
 }
-#[cfg(not(verus_keep_ghost))]
-pub use native::Replica;

@@ -17,23 +17,21 @@ pub trait Signer {
 } // verus!
 
 #[cfg(not(verus_keep_ghost))]
-mod native {
-    use super::*;
-
-    impl Signer for ed25519_dalek::SigningKey {
-        fn author(&self) -> Author {
-            Author::from(self)
-        }
-        fn sign(&self, hash: &CommitHash) -> Signature {
-            Signature::from(ed25519_dalek::Signer::sign(self, hash.as_bytes()))
-        }
+impl Signer for ed25519_dalek::SigningKey {
+    fn author(&self) -> Author {
+        Author::from(self)
     }
-    impl<S: Signer + ?Sized> Signer for &S {
-        fn author(&self) -> Author {
-            (**self).author()
-        }
-        fn sign(&self, hash: &CommitHash) -> Signature {
-            (**self).sign(hash)
-        }
+    fn sign(&self, hash: &CommitHash) -> Signature {
+        Signature::from(ed25519_dalek::Signer::sign(self, hash.as_bytes()))
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl<S: Signer + ?Sized> Signer for &S {
+    fn author(&self) -> Author {
+        (**self).author()
+    }
+    fn sign(&self, hash: &CommitHash) -> Signature {
+        (**self).sign(hash)
     }
 }

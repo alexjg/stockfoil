@@ -133,4 +133,45 @@ pub(crate) open spec fn change_outcome<C,M: Materializer,E,F: FnOnce(&mut M) -> 
     }
 }
 
+impl<C: Codec, M: Materializer> Replica<C, M> {
+    pub open(super) spec fn document_view(&self) -> Document<C> { self.document }
+    pub open(super) spec fn state_view(&self) -> M { self.state }
+    pub open(super) spec fn working_view(&self) -> Materialization { self.working }
+
+    #[verifier::prophetic]
+    pub open(super) spec fn update_post(&self, before: &Self, out: Result<Progress, DriveError<M::Error>>) -> bool {
+        self.document == before.document
+            && self.working.update_outcome(&before.working, &before.document, before.state, self.state, out)
+            && (out is Ok ==> up_to_date(&self.working, &self.document))
+    }
+
+    #[verifier::prophetic]
+    pub open(super) spec fn commit_post<'a>(&self, before: &Self, canonical: &'a [u8], out: Result<Draft, DriveError<M::Error>>) -> bool {
+        (exists|draft: Result<Draft, Error>, driven: Result<(Draft, Progress), DriveError<M::Error>>|
+            self.document.document_commit_outcome(&before.document, canonical, None, draft)
+            && after_mutation(&self.document, &before.working, &self.working, before.state, self.state, draft, driven)
+            && out == without_progress(driven))
+            && (out is Ok ==> up_to_date(&self.working, &self.document))
+    }
+
+    #[verifier::prophetic]
+    pub open(super) spec fn set_permissions_post(&self, before: &Self, permissions: &WritePermissions, out: Result<Progress, DriveError<M::Error>>) -> bool {
+        self.document.ledger_view().policy_update(&before.document.ledger_view(), permissions)
+            && self.document.codec == before.document.codec
+            && self.document.storage == before.document.storage
+            && self.working.update_outcome(&before.working, &self.document, before.state, self.state, out)
+            && (out is Ok ==> up_to_date(&self.working, &self.document))
+    }
+
+    #[verifier::prophetic]
+    pub open(super) spec fn change_draft_post<E, F: FnOnce(&mut M) -> Result<Option<Vec<u8>>, E>>(
+        &self, before: &Self, edit: F, out: Result<Option<Draft>, DriveError<M::Error, E>>,
+    ) -> bool {
+        change_draft_outcome(&before.document, &self.document, &before.working, &self.working, before.state, self.state, edit, out)
+            && (out is Ok ==> self.document.local_edit_frame(&before.document,
+                edit_parent_slots(&before.document.ledger_view().history_view(), &before.working.checkpoint_view().follow_view())))
+            && ((out matches Ok(Some(_))) ==> self.working.current(&self.document.ledger_view()) && self.working.dirty_view())
+    }
+}
+
 } // verus!

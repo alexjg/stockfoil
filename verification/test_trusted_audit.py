@@ -688,14 +688,19 @@ class TrustAudit(unittest.TestCase):
     def test_replica_delegates_to_checked_mutation_and_update(self):
         path = self.root / 'stockfoil/src/replica.rs'
         original = path.read_text()
-        for action in ('receive', 'sign_drafts', 'commit', 'set_permissions', 'change_draft', 'change'):
-            anchor = f'self::{action}('
+        for anchor in ('self.receive_checked(', 'self.sign_drafts_checked(', 'self.change_checked('):
             self.assertIn(anchor, original)
             path.write_text(original.replace(anchor, 'unchecked_drive('))
             with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
                 audit(self.root)
             path.write_text(original)
-        for anchor in ('fn finish_mutation<C,', 'pub(crate) fn change<C,'):
+        for anchor in (
+            'fn finish_mutation<C,',
+            '    pub fn commit<',
+            '    pub fn set_permissions(',
+            '    pub fn change_draft<',
+            '    pub(crate) fn change_checked<',
+        ):
             self.assertIn(anchor, original)
             path.write_text(original.replace(anchor, '#[verifier::external_body]\n' + anchor))
             with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):

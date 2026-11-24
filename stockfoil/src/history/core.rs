@@ -538,180 +538,175 @@ pub enum Heads {
     Admitted,
 }
 
+#[cfg(all(not(verus_keep_ghost), any(test, feature = "fuzzing")))]
+use crate::history::change_plan::{Batch, Change, Changes};
+#[cfg(all(not(verus_keep_ghost), any(test, feature = "fuzzing")))]
+use crate::materialize::MaterializationCursor;
 #[cfg(not(verus_keep_ghost))]
-mod native {
-    use super::*;
-    #[cfg(any(test, feature = "fuzzing"))]
-    use crate::history::change_plan::{Batch, Change, Changes};
-    #[cfg(any(test, feature = "fuzzing"))]
-    use crate::materialize::MaterializationCursor;
-    use crate::{DecodeItem, Next, PayloadCheck, ViewPoint};
+use crate::{DecodeItem, Next, PayloadCheck};
 
-    impl History {
-        // ---- topology queries ----
+#[cfg(not(verus_keep_ghost))]
+impl History {
+    // ---- topology queries ----
 
-        /// Number of delivered commits, drafts included.
-        pub fn len(&self) -> usize {
-            self.topology.nodes().len()
-        }
+    /// Number of delivered commits, drafts included.
+    pub fn len(&self) -> usize {
+        self.topology.nodes().len()
+    }
 
-        pub fn is_empty(&self) -> bool {
-            self.topology.nodes().is_empty()
-        }
+    pub fn is_empty(&self) -> bool {
+        self.topology.nodes().is_empty()
+    }
 
-        pub fn lookup(&self, hash: &CommitHash) -> Option<CommitInfo> {
-            let node = &self.topology.nodes()[self.topology.by_hash().get(hash)?.index()];
-            Some(CommitInfo {
-                payload: node.payload,
-                author: self.topology.chain_authors()[node.chain as usize],
-                admitted: node.admitted,
-            })
-        }
+    pub fn lookup(&self, hash: &CommitHash) -> Option<CommitInfo> {
+        let node = &self.topology.nodes()[self.topology.by_hash().get(hash)?.index()];
+        Some(CommitInfo {
+            payload: node.payload,
+            author: self.topology.chain_authors()[node.chain as usize],
+            admitted: node.admitted,
+        })
+    }
 
-        /// Ordered parents, including repeats.
-        pub fn parents(
-            &self,
-            hash: &CommitHash,
-        ) -> Option<impl ExactSizeIterator<Item = CommitHash>> {
-            let idx = *self.topology.by_hash().get(hash)?;
-            Some(
-                self.parent_nodes(idx)
-                    .iter()
-                    .map(|&p| self.topology.nodes()[p.index()].hash),
-            )
-        }
-
-        /// Delivered or admitted heads, in hash order.
-        pub fn heads(&self, which: Heads) -> impl Iterator<Item = CommitHash> + '_ {
-            match which {
-                Heads::Delivered => self.topology.heads().iter(),
-                Heads::Admitted => self.admitted_heads.iter(),
-            }
-            .copied()
-        }
-
-        /// Unadmitted local commits, parents first.
-        pub fn drafts(&self) -> impl Iterator<Item = CommitHash> + '_ {
-            self.drafts
+    /// Ordered parents, including repeats.
+    pub fn parents(&self, hash: &CommitHash) -> Option<impl ExactSizeIterator<Item = CommitHash>> {
+        let idx = *self.topology.by_hash().get(hash)?;
+        Some(
+            self.parent_nodes(idx)
                 .iter()
-                .map(|idx| self.topology.nodes()[idx.index()].hash)
+                .map(|&p| self.topology.nodes()[p.index()].hash),
+        )
+    }
+
+    /// Delivered or admitted heads, in hash order.
+    pub fn heads(&self, which: Heads) -> impl Iterator<Item = CommitHash> + '_ {
+        match which {
+            Heads::Delivered => self.topology.heads().iter(),
+            Heads::Admitted => self.admitted_heads.iter(),
         }
+        .copied()
+    }
 
-        /// Every delivered commit, parents first, drafts included.
-        pub fn traverse(&self) -> impl Iterator<Item = CommitHash> + '_ {
-            self.topology.nodes().iter().map(|n| n.hash)
-        }
+    /// Unadmitted local commits, parents first.
+    pub fn drafts(&self) -> impl Iterator<Item = CommitHash> + '_ {
+        self.drafts
+            .iter()
+            .map(|idx| self.topology.nodes()[idx.index()].hash)
+    }
 
-        // ---- payload checks ----
+    /// Every delivered commit, parents first, drafts included.
+    pub fn traverse(&self) -> impl Iterator<Item = CommitHash> + '_ {
+        self.topology.nodes().iter().map(|n| n.hash)
+    }
 
-        /// Start checking a delivered commit's payload, using the parents and
-        /// author recorded in history. Storage needs no integrity guarantees of its
-        /// own: whatever it returns is checked here before it is trusted.
-        pub fn check_payload(&self, commit: &CommitHash) -> Result<PayloadCheck, Error> {
-            let info = self.lookup(commit).ok_or(Error::UnknownCommit(*commit))?;
-            let parents = self.parents(commit).ok_or(Error::UnknownCommit(*commit))?;
-            Ok(PayloadCheck::new(*commit, info.author, parents))
-        }
+    // ---- payload checks ----
 
-        // ---- receiving and decoding stored items ----
+    /// Start checking a delivered commit's payload, using the parents and
+    /// author recorded in history. Storage needs no integrity guarantees of its
+    /// own: whatever it returns is checked here before it is trusted.
+    pub fn check_payload(&self, commit: &CommitHash) -> Result<PayloadCheck, Error> {
+        let info = self.lookup(commit).ok_or(Error::UnknownCommit(*commit))?;
+        let parents = self.parents(commit).ok_or(Error::UnknownCommit(*commit))?;
+        Ok(PayloadCheck::new(*commit, info.author, parents))
+    }
 
-        /// Do the history-dependent work of an admission: check dependencies and
-        /// placement, or publish atomically once payloads are bound. No application
-        /// code runs here.
-        pub fn advance<'a>(&mut self, op: &'a mut Admission) -> Next<'a> {
-            op.advance(self)
-        }
+    // ---- receiving and decoding stored items ----
 
-        /// Start decoding the canonical payloads of `wanted` members (member
-        /// index to expected commit hash) from a stored wire item.
-        ///
-        /// This supports hosts whose payload IDs resolve to `(item, member index)`:
-        /// retain compressed items rather than separate expanded canonical payloads,
-        /// and extract selected members through caller-sized buffers on demand.
-        ///
-        /// Fails immediately with [`Error::UnknownCommit`] if any wanted commit
-        /// has not been delivered to this history. Once created, the operation
-        /// owns its [`PayloadCheck`]s and buffers and never borrows or needs
-        /// [`History`] again.
-        pub fn decode_item(
-            &self,
-            options: ReceiveOptions,
-            wanted: impl IntoIterator<Item = (usize, CommitHash)>,
-        ) -> Result<DecodeItem, Error> {
-            DecodeItem::new(self, options, wanted)
-        }
+    /// Do the history-dependent work of an admission: check dependencies and
+    /// placement, or publish atomically once payloads are bound. No application
+    /// code runs here.
+    pub fn advance<'a>(&mut self, op: &'a mut Admission) -> Next<'a> {
+        op.advance(self)
+    }
 
-        // ---- views and changes ----
+    /// Start decoding the canonical payloads of `wanted` members (member
+    /// index to expected commit hash) from a stored wire item.
+    ///
+    /// This supports hosts whose payload IDs resolve to `(item, member index)`:
+    /// retain compressed items rather than separate expanded canonical payloads,
+    /// and extract selected members through caller-sized buffers on demand.
+    ///
+    /// Fails immediately with [`Error::UnknownCommit`] if any wanted commit
+    /// has not been delivered to this history. Once created, the operation
+    /// owns its [`PayloadCheck`]s and buffers and never borrows or needs
+    /// [`History`] again.
+    pub fn decode_item(
+        &self,
+        options: ReceiveOptions,
+        wanted: impl IntoIterator<Item = (usize, CommitHash)>,
+    ) -> Result<DecodeItem, Error> {
+        DecodeItem::new(self, options, wanted)
+    }
 
-        /// The working view: every delivered commit, drafts included.
-        pub fn view_point(&self, permissions: &WritePermissions) -> ViewPoint {
-            crate::materialize::view::view(self, Heads::Delivered, permissions)
-        }
+    // ---- views and changes ----
 
-        /// Authenticated history only.
-        pub fn signed_view_point(&self, permissions: &WritePermissions) -> ViewPoint {
-            crate::materialize::view::view(self, Heads::Admitted, permissions)
-        }
+    /// The working view: every delivered commit, drafts included.
+    pub fn view_point(&self, permissions: &WritePermissions) -> ViewPoint {
+        crate::materialize::view::view(self, Heads::Delivered, permissions)
+    }
 
-        /// Start a change traversal from a materializer's cursor to `target`.
-        ///
-        /// It captures the currently delivered history. A commit produces one record
-        /// if it was not delivered to this materializer before, or if its
-        /// participation differs between the cursor's view and `target`. Records
-        /// come ancestors first, with the smallest hash first among ready records,
-        /// independent of delivery order and batching. All heads named by the
-        /// cursor and target must be delivered; this is checked before any record
-        /// is produced.
-        #[cfg(all(test, not(feature = "fuzzing")))]
-        pub(crate) fn changes(
-            &self,
-            cursor: &MaterializationCursor,
-            target: &ViewPoint,
-        ) -> Result<Changes, Error> {
-            crate::materialize::view::plan_changes(self, cursor, target)
-        }
+    /// Authenticated history only.
+    pub fn signed_view_point(&self, permissions: &WritePermissions) -> ViewPoint {
+        crate::materialize::view::view(self, Heads::Admitted, permissions)
+    }
 
-        /// Raw traversal entry point for the independent fuzz model only.
-        #[cfg(feature = "fuzzing")]
-        #[doc(hidden)]
-        pub fn changes(
-            &self,
-            cursor: &MaterializationCursor,
-            target: &ViewPoint,
-        ) -> Result<Changes, Error> {
-            crate::materialize::view::plan_changes(self, cursor, target)
-        }
+    /// Start a change traversal from a materializer's cursor to `target`.
+    ///
+    /// It captures the currently delivered history. A commit produces one record
+    /// if it was not delivered to this materializer before, or if its
+    /// participation differs between the cursor's view and `target`. Records
+    /// come ancestors first, with the smallest hash first among ready records,
+    /// independent of delivery order and batching. All heads named by the
+    /// cursor and target must be delivered; this is checked before any record
+    /// is produced.
+    #[cfg(all(test, not(feature = "fuzzing")))]
+    pub(crate) fn changes(
+        &self,
+        cursor: &MaterializationCursor,
+        target: &ViewPoint,
+    ) -> Result<Changes, Error> {
+        crate::materialize::view::plan_changes(self, cursor, target)
+    }
 
-        /// Append up to `max` records to `out`.
-        #[cfg(all(test, not(feature = "fuzzing")))]
-        pub(crate) fn next_changes(
-            &self,
-            changes: &mut Changes,
-            out: &mut Vec<Change>,
-            max: usize,
-        ) -> Result<Batch, Error> {
-            crate::history::change_plan::emit_next_changes(self, changes, out, max)
-        }
+    /// Raw traversal entry point for the independent fuzz model only.
+    #[cfg(feature = "fuzzing")]
+    #[doc(hidden)]
+    pub fn changes(
+        &self,
+        cursor: &MaterializationCursor,
+        target: &ViewPoint,
+    ) -> Result<Changes, Error> {
+        crate::materialize::view::plan_changes(self, cursor, target)
+    }
 
-        /// Raw traversal entry point for the independent fuzz model only.
-        #[cfg(feature = "fuzzing")]
-        #[doc(hidden)]
-        pub fn next_changes(
-            &self,
-            changes: &mut Changes,
-            out: &mut Vec<Change>,
-            max: usize,
-        ) -> Result<Batch, Error> {
-            crate::history::change_plan::emit_next_changes(self, changes, out, max)
-        }
+    /// Append up to `max` records to `out`.
+    #[cfg(all(test, not(feature = "fuzzing")))]
+    pub(crate) fn next_changes(
+        &self,
+        changes: &mut Changes,
+        out: &mut Vec<Change>,
+        max: usize,
+    ) -> Result<Batch, Error> {
+        crate::history::change_plan::emit_next_changes(self, changes, out, max)
+    }
 
-        // ---- internal topology ----
+    /// Raw traversal entry point for the independent fuzz model only.
+    #[cfg(feature = "fuzzing")]
+    #[doc(hidden)]
+    pub fn next_changes(
+        &self,
+        changes: &mut Changes,
+        out: &mut Vec<Change>,
+        max: usize,
+    ) -> Result<Batch, Error> {
+        crate::history::change_plan::emit_next_changes(self, changes, out, max)
+    }
 
-        /// The ancestry (inclusive) of one node, cached on nodes that are merges,
-        /// checkpoints, or the end of a long uncached run.
-        fn clock(&self, head: NodeIdx) -> &Arc<Clock> {
-            self.topology.clock(head)
-        }
+    // ---- internal topology ----
+
+    /// The ancestry (inclusive) of one node, cached on nodes that are merges,
+    /// checkpoints, or the end of a long uncached run.
+    fn clock(&self, head: NodeIdx) -> &Arc<Clock> {
+        self.topology.clock(head)
     }
 }
 
