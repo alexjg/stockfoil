@@ -119,6 +119,7 @@ impl AdmissionSession {
         &&& self.io.valid() && self.io.ticketed() && self.source_valid()
         &&& match self.meta {Some(meta)=>self.header@ is Some && model::bounded(*meta,self.limits)
                 && crate::wire::header_model::decode(self.header@.unwrap(),self.expected@,self.limits) == Ok(crate::wire::header::metadata(&*meta)),None=>self.header@ is None}
+        &&& self.body_offset == match self.header@ { Some(h) => Some(h.len() as u64), None => None }
         &&& match self.body {Some(body)=>body.coherent() && self.io.counters().canonical_bytes == body.count()
                 && self.meta is Some && body.metadata() == *self.meta.unwrap(),None=>true}
         &&& match self.verified {Some(value)=>self.meta is Some && stream::completed(&*value,*self.meta.unwrap(),self.canonical@) && self.io.counters().canonical_bytes == stream::bytes(self.canonical@),None=>true}

@@ -1,10 +1,13 @@
-//! Consumers of the opt-in streaming codec contract through the actual public
-//! `Codec`, `StreamDecoder`, `Concatenated`, and `BufferedDecoder` methods.
+//! Consumers of the symmetric streaming codec contract through the actual public
+//! `Codec`, `StreamEncoder`, `StreamDecoder`, `Concatenated`, `BufferedEncoder`,
+//! and `BufferedDecoder` methods.
 use crate::{
     admission::body::DecodeStatus,
     codec::{
-        BlockDecoder, BufferedDecoder, Codec, Concatenated, StreamDecoder, canonical_payloads,
-        decode_body, emitted_is_prefix, remaining_payload_bytes_step, stream_remaining_work,
+        BlockDecoder, BlockEncoder, BufferedDecoder, BufferedEncoder, Codec, Concatenated,
+        ConcatenatedDecoder, ConcatenatedEncoder, StreamDecoder, StreamEncoder, canonical_payloads,
+        decode_body, emitted_is_prefix, encode_body, remaining_payload_bytes_step,
+        stream_remaining_work,
     },
     meta::BundleMeta,
 };
@@ -19,15 +22,99 @@ pub(crate) fn codec_round_trip<C: Codec>(codec: &C, meta: &BundleMeta, members: 
     requires codec.lossless(), members.len() == meta.member_count(),
     ensures out matches Ok(decoded) ==> canonical_payloads(decoded@) == canonical_payloads(members@),
 {
-    let body = codec.encode(meta, members)?;
+    let body = encode_body(codec, meta, members)?;
     let decoded = decode_body(codec, meta, &body);
     assert(decoded is Ok);
     decoded
 }
 
-/// Arbitrary-chunk streaming round-trip proof with an explicit termination
-/// measure (`stream_remaining_work`) for any lossless `Codec`.
+/// Encode members using arbitrary input chunk size `enc_chunk` via `StreamEncoder`.
 #[verifier::spinoff_prover]
+pub(crate) fn encode_stream_chunked<C: Codec>(
+    codec: &C,
+    meta: &BundleMeta,
+    members: &[Arc<[u8]>],
+    enc_chunk: usize,
+) -> (out: Result<Vec<u8>, C::Error>)
+    requires codec.lossless(), members.len() == meta.member_count(), enc_chunk > 0,
+    ensures out is Ok ==> codec.encodes(meta, canonical_payloads(members@), out->Ok_0@),
+{
+    let mut enc = codec.encoder(meta);
+    let mut out: Vec<u8> = Vec::new();
+    let mut scratch: Vec<u8> = Vec::new();
+    let ghost all = canonical_payloads(members@);
+    let mut i: usize = 0;
+    proof { assert(all.take(0) =~= Seq::<Seq<u8>>::empty()); }
+    while i < members.len()
+        invariant
+            i <= members.len(),
+            enc_chunk > 0,
+            members.len() == meta.member_count(),
+            all == canonical_payloads(members@),
+            enc.inv(),
+            !enc.finished(),
+            enc.expected_members() == meta.member_count(),
+            enc.completed_members() == all.take(i as int),
+            enc.current_member() is None,
+            enc.emitted() == out@,
+            enc.targets(meta),
+            forall|payloads: Seq<Seq<u8>>, body: Seq<u8>|
+                #[trigger] enc.produced(meta, payloads, body) ==> codec.encodes(meta, payloads, body),
+        decreases members.len() - i,
+    {
+        let member: &[u8] = &members[i];
+        enc.begin_member(member.len() as u64, &mut scratch)?;
+        out.extend_from_slice(&scratch);
+        let mut pos: usize = 0;
+        while pos < member.len()
+            invariant
+                pos <= member.len(),
+                enc_chunk > 0,
+                i < members.len(),
+                members.len() == meta.member_count(),
+                all == canonical_payloads(members@),
+                all[i as int] == member@,
+                enc.inv(),
+                !enc.finished(),
+                enc.expected_members() == meta.member_count(),
+                enc.completed_members() == all.take(i as int),
+                enc.current_member() == Some((member.len() as nat, member@.take(pos as int))),
+                enc.emitted() == out@,
+                enc.targets(meta),
+                forall|payloads: Seq<Seq<u8>>, body: Seq<u8>|
+                    #[trigger] enc.produced(meta, payloads, body) ==> codec.encodes(meta, payloads, body),
+            decreases member.len() - pos,
+        {
+            let rem = member.len() - pos;
+            let take = if rem <= enc_chunk { rem } else { enc_chunk };
+            let chunk = &member[pos..pos + take];
+            enc.write_chunk(chunk, &mut scratch)?;
+            out.extend_from_slice(&scratch);
+            let ghost prev_pos = pos;
+            pos = pos + take;
+            proof {
+                assert(member@.take(prev_pos as int) + chunk@ =~= member@.take(pos as int));
+            }
+        }
+        proof { assert(member@.take(pos as int) =~= member@); }
+        enc.end_member(&mut scratch)?;
+        out.extend_from_slice(&scratch);
+        proof {
+            assert(all.take((i + 1) as int) =~= all.take(i as int).push(member@));
+        }
+        i += 1;
+    }
+    proof { assert(all.take(i as int) =~= all); }
+    let ghost before_finish = out@;
+    enc.finish(&mut scratch)?;
+    out.extend_from_slice(&scratch);
+    proof {
+        assert(out@ =~= before_finish + scratch@);
+        assert(out@ =~= enc.emitted());
+    }
+    Ok(out)
+}
+
 /// Decode an encoded body using arbitrary chunk sizes (in_chunk, out_cap)
 /// with an explicit termination proof (stream_remaining_work).
 #[verifier::spinoff_prover]
@@ -146,13 +233,14 @@ pub(crate) fn stream_round_trip<C: Codec>(
     codec: &C,
     meta: &BundleMeta,
     members: &[Arc<[u8]>],
+    enc_chunk: usize,
     in_chunk: usize,
     out_cap: usize,
 ) -> (out: Result<Vec<Arc<[u8]>>, C::Error>)
-    requires codec.lossless(), members.len() == meta.member_count(), in_chunk > 0, out_cap > 0,
+    requires codec.lossless(), members.len() == meta.member_count(), enc_chunk > 0, in_chunk > 0, out_cap > 0,
     ensures out matches Ok(decoded) ==> canonical_payloads(decoded@) == canonical_payloads(members@),
 {
-    let body = codec.encode(meta, members)?;
+    let body = encode_stream_chunked(codec, meta, members, enc_chunk)?;
     Ok(decode_stream_chunked(codec, meta, &body, in_chunk, out_cap, Ghost(canonical_payloads(members@))))
 }
 
@@ -160,23 +248,44 @@ pub(crate) fn concatenated_round_trip(
     codec: &Concatenated,
     meta: &BundleMeta,
     members: &[Arc<[u8]>],
+    enc_chunk: usize,
     in_chunk: usize,
     out_cap: usize,
-) -> (out: Vec<Arc<[u8]>>)
-    requires members.len() == meta.member_count(), in_chunk > 0, out_cap > 0,
-    ensures canonical_payloads(out@) == canonical_payloads(members@),
+) -> (out: Result<Vec<Arc<[u8]>>, &'static str>)
+    requires members.len() == meta.member_count(), enc_chunk > 0, in_chunk > 0, out_cap > 0,
+    ensures out matches Ok(decoded) ==> canonical_payloads(decoded@) == canonical_payloads(members@),
 {
-    let body = codec.encode(meta, members).unwrap();
-    decode_stream_chunked(codec, meta, &body, in_chunk, out_cap, Ghost(canonical_payloads(members@)))
+    stream_round_trip(codec, meta, members, enc_chunk, in_chunk, out_cap)
 }
 
-/// Whole-body codec example proving `BufferedDecoder` plugs cleanly into `Codec`.
+/// Whole-body codec example proving both `BufferedEncoder` and `BufferedDecoder`
+/// plug cleanly into `Codec`.
 pub(crate) struct BufferedConcat {
     inner: Concatenated,
 }
 
 pub(crate) struct BufferedConcatBlock {
     member_count: usize,
+}
+
+impl BlockEncoder for BufferedConcatBlock {
+    type Error = &'static str;
+
+    closed spec fn expected_members(&self) -> nat { self.member_count as nat }
+
+    closed spec fn targets(&self, meta: &BundleMeta) -> bool {
+        meta.member_count() == self.member_count as nat
+    }
+
+    closed spec fn produced(&self, meta: &BundleMeta, payloads: Seq<Seq<u8>>, body: Seq<u8>) -> bool {
+        payloads.len() == meta.member_count()
+            && Concatenated::decode_model(body, meta.member_count()) == Ok(payloads)
+    }
+
+    #[verifier::spinoff_prover]
+    fn encode_block(&mut self, members: &[Arc<[u8]>]) -> (out: Result<Vec<u8>, Self::Error>) {
+        Ok(Concatenated::encode_members(members))
+    }
 }
 
 impl BlockDecoder for BufferedConcatBlock {
@@ -191,7 +300,7 @@ impl BlockDecoder for BufferedConcatBlock {
     #[verifier::spinoff_prover]
     #[verifier::exec_allows_no_decreases_clause]
     fn decode_block(&mut self, body: &[u8]) -> (out: Result<Vec<Arc<[u8]>>, Self::Error>) {
-        let mut dec = crate::codec::ConcatenatedDecoder::new(self.member_count);
+        let mut dec = ConcatenatedDecoder::new(self.member_count);
         let mut pos: usize = 0;
         let mut scratch: Vec<u8> = Vec::new();
         let mut current: Vec<u8> = Vec::new();
@@ -248,6 +357,7 @@ impl BlockDecoder for BufferedConcatBlock {
 
 impl Codec for BufferedConcat {
     type Error = &'static str;
+    type Encoder = BufferedEncoder<BufferedConcatBlock>;
     type Decoder = BufferedDecoder<BufferedConcatBlock>;
 
     open spec fn lossless(&self) -> bool { true }
@@ -258,10 +368,15 @@ impl Codec for BufferedConcat {
 
     fn format(&self) -> &crate::meta::FormatId { self.inner.format() }
 
-    fn encode(&self, meta: &BundleMeta, members: &[Arc<[u8]>]) -> (out: Result<Vec<u8>, Self::Error>)
-        ensures out is Ok && (members.len() == meta.member_count() ==> self.encodes(meta, canonical_payloads(members@), out->Ok_0@)),
-    {
-        self.inner.encode(meta, members)
+    fn encoder(&self, meta: &BundleMeta) -> Self::Encoder {
+        let block = BufferedConcatBlock { member_count: meta.len() };
+        proof {
+            assert(block.targets(meta));
+            assert forall|payloads: Seq<Seq<u8>>, body: Seq<u8>|
+                #[trigger] block.produced(meta, payloads, body)
+                implies self.encodes(meta, payloads, body) by {}
+        }
+        BufferedEncoder::new(block, meta.len())
     }
 
     fn decoder(&self, meta: &BundleMeta) -> Self::Decoder {
@@ -279,14 +394,14 @@ pub(crate) fn buffered_round_trip(
     codec: &BufferedConcat,
     meta: &BundleMeta,
     members: &[Arc<[u8]>],
+    enc_chunk: usize,
     in_chunk: usize,
     out_cap: usize,
-) -> (out: Vec<Arc<[u8]>>)
-    requires members.len() == meta.member_count(), in_chunk > 0, out_cap > 0,
-    ensures canonical_payloads(out@) == canonical_payloads(members@),
+) -> (out: Result<Vec<Arc<[u8]>>, &'static str>)
+    requires members.len() == meta.member_count(), enc_chunk > 0, in_chunk > 0, out_cap > 0,
+    ensures out matches Ok(decoded) ==> canonical_payloads(decoded@) == canonical_payloads(members@),
 {
-    let body = codec.encode(meta, members).unwrap();
-    decode_stream_chunked(codec, meta, &body, in_chunk, out_cap, Ghost(canonical_payloads(members@)))
+    stream_round_trip(codec, meta, members, enc_chunk, in_chunk, out_cap)
 }
 
 } // verus!

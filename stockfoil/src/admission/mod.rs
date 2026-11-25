@@ -172,6 +172,15 @@ impl Admission {
         ensures self.meta_matches(out),
     { self.driver.session().meta() }
 
+    /// Byte offset inside the wire item where the encoded body starts, once
+    /// the header has been parsed. Combine with
+    /// [`ConcatenatedDecoder::last_member_span`](crate::ConcatenatedDecoder::last_member_span)
+    /// to address uncompressed member payloads directly inside an archived wire item.
+    pub fn body_offset(&self) -> (out: Option<u64>)
+        requires self.coherent(),
+        ensures self.body_offset_matches(out),
+    { self.driver.session().body_offset() }
+
     pub(crate) fn format(&self) -> (out: &FormatId)
         ensures *out == self.format_view(),
     { &self.format }

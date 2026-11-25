@@ -853,7 +853,7 @@ class TrustAudit(unittest.TestCase):
     def test_public_codec_uses_the_checked_body(self):
         path = self.root / 'stockfoil/src/lib.rs'
         original = path.read_text()
-        anchor = 'pub use codec::{\n    BlockDecoder, BufferedDecoder, Codec, Concatenated, ConcatenatedDecoder, DecodeStep,\n    StreamDecoder, decode_body,\n};'
+        anchor = 'pub use codec::{\n    BlockDecoder, BlockEncoder, BufferedDecoder, BufferedEncoder, Codec, Concatenated,\n    ConcatenatedDecoder, ConcatenatedEncoder, DecodeStep, StreamDecoder, StreamEncoder,\n    decode_body, encode_body,\n};'
         self.assertIn(anchor, original)
         path.write_text(original.replace(anchor, 'pub use unchecked::{Codec, Concatenated};'))
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
@@ -861,7 +861,7 @@ class TrustAudit(unittest.TestCase):
         path.write_text(original)
         path = self.root / 'stockfoil/src/codec.rs'
         original = path.read_text()
-        for anchor in ('fn encode_members(', 'pub fn decode_body<C: Codec>(', 'fn step_payload(', 'fn emit_chunk('):
+        for anchor in ('pub fn encode_body<C: Codec>(', 'pub fn decode_body<C: Codec>(', 'fn step_payload(', 'fn emit_chunk('):
             self.assertIn(anchor, original)
             path.write_text(original.replace(anchor, '#[verifier::external_body]\n' + anchor))
             with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):

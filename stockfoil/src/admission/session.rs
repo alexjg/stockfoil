@@ -89,6 +89,7 @@ pub(crate) struct AdmissionSession {
     decode_capacity: usize,
     quantum: usize,
     meta: Option<Arc<BundleMeta>>,
+    body_offset: Option<u64>,
     io: AdmissionIo,
     body: Option<AdmissionBody>,
     verified: Option<Arc<Verified>>,
@@ -113,7 +114,7 @@ impl AdmissionSession {
     {
         let read_size=Self::buffer_size(read_size);let decode_capacity=Self::buffer_size(decode_capacity);let quantum=quantum.max(1);
         assert((1usize<<30) == 1073741824) by(bit_vector);
-        Self {phase:Phase::Header,limits,read_size,decode_capacity,quantum,meta:None,io:AdmissionIo::new(),body:None,verified:None,payloads:Vec::new(),
+        Self {phase:Phase::Header,limits,read_size,decode_capacity,quantum,meta:None,body_offset:None,io:AdmissionIo::new(),body:None,verified:None,payloads:Vec::new(),
             #[cfg(verus_keep_ghost)] expected:Ghost(_expected@),#[cfg(verus_keep_ghost)] header:Ghost(None),#[cfg(verus_keep_ghost)] canonical:Ghost(Seq::empty()),#[cfg(verus_keep_ghost)] encoded:Ghost(Seq::empty())}
     }
 
@@ -140,7 +141,7 @@ impl AdmissionSession {
                 let meta=Arc::new(value);
                 let body=self.io.new_body(Arc::clone(&meta),&self.limits)?;
                 proof {self.io.body_facts(&body);body.protocol_facts();}
-                self.body=Some(body);self.meta=Some(meta);self.phase=Phase::Body;
+                self.body=Some(body);self.meta=Some(meta);self.body_offset=Some(length as u64);self.phase=Phase::Body;
                 proof {self.header=Ghost(Some(header@));}
                 assert(self.source_valid());assert(self.base());
                 assert(self.coherent());
@@ -187,6 +188,11 @@ impl AdmissionSession {
     pub(crate) fn meta(&self) -> (out: Option<&Arc<BundleMeta>>)
         ensures (out is Some) == (self.metadata() is Some),out is Some ==> *out.unwrap() == self.metadata().unwrap(),
     {self.meta.as_ref()}
+
+    pub(crate) fn body_offset(&self) -> (out: Option<u64>)
+        requires self.coherent(),
+        ensures out == match self.header_bytes() { Some(h) => Some(h.len() as u64), None => None },
+    {self.body_offset}
 
     pub(crate) fn history_route(&self) -> (out: HistoryRoute)
         ensures (out == HistoryRoute::Place) == self.is_place(),(out == HistoryRoute::Publish) == self.is_publish(),

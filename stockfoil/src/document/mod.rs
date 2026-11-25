@@ -335,7 +335,7 @@ impl<C:Codec> Document<C> {
             Err(error) => return Err(DocumentExportError::Payload(error)),
         };
         let mut bytes = export.item.header.clone();
-        let body = match self.codec.encode(&export.item.meta,&members) {
+        let body = match crate::codec::encode_body(&self.codec,&export.item.meta,&members) {
             Ok(body) => body,
             Err(error) => return Err(DocumentExportError::Codec(error)),
         };

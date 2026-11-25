@@ -161,36 +161,58 @@ fn an_owned_export_plan_does_not_hold_a_document_borrow_during_io() {
 
 struct ExportProbe {
     inner: Concatenated,
-    refuse: Cell<bool>,
-    calls: RefCell<Vec<(ItemId, Vec<Bytes>)>>,
+    refuse: std::rc::Rc<Cell<bool>>,
+    calls: std::rc::Rc<RefCell<Vec<(ItemId, Vec<Bytes>)>>>,
 }
 
 impl ExportProbe {
     fn new() -> Self {
         Self {
             inner: Concatenated::new(format()),
-            refuse: Cell::new(false),
-            calls: RefCell::new(Vec::new()),
+            refuse: std::rc::Rc::new(Cell::new(false)),
+            calls: std::rc::Rc::new(RefCell::new(Vec::new())),
         }
+    }
+}
+
+struct ExportProbeBlock {
+    id: ItemId,
+    refuse: std::rc::Rc<Cell<bool>>,
+    calls: std::rc::Rc<RefCell<Vec<(ItemId, Vec<Bytes>)>>>,
+}
+
+impl BlockEncoder for ExportProbeBlock {
+    type Error = &'static str;
+
+    fn encode_block(&mut self, members: &[Bytes]) -> Result<Vec<u8>, Self::Error> {
+        self.calls
+            .borrow_mut()
+            .push((self.id.clone(), members.to_vec()));
+        if self.refuse.get() {
+            return Err("export refused");
+        }
+        Ok(Concatenated::encode_members(members))
     }
 }
 
 impl Codec for ExportProbe {
     type Error = &'static str;
+    type Encoder = BufferedEncoder<ExportProbeBlock>;
     type Decoder = ConcatenatedDecoder;
 
     fn format(&self) -> &FormatId {
         self.inner.format()
     }
 
-    fn encode(&self, meta: &BundleMeta, members: &[Bytes]) -> Result<Vec<u8>, Self::Error> {
-        self.calls
-            .borrow_mut()
-            .push((meta.id.clone(), members.to_vec()));
-        if self.refuse.get() {
-            return Err("export refused");
-        }
-        self.inner.encode(meta, members)
+    fn encoder(&self, meta: &BundleMeta) -> Self::Encoder {
+        BufferedEncoder::new(
+            ExportProbeBlock {
+                id: meta.id.clone(),
+                refuse: std::rc::Rc::clone(&self.refuse),
+                calls: std::rc::Rc::clone(&self.calls),
+            },
+            meta.len(),
+        )
     }
 
     fn decoder(&self, meta: &BundleMeta) -> Self::Decoder {

@@ -67,6 +67,7 @@ pub struct DecodeItem {
     options: ReceiveOptions,
     stage: Stage,
     meta: Option<Arc<BundleMeta>>,
+    body_offset: Option<u64>,
     outstanding: Option<Outstanding>,
     offset: u64,
     eof: bool,
@@ -118,6 +119,7 @@ impl DecodeItem {
             options,
             stage,
             meta: None,
+            body_offset: None,
             outstanding: None,
             offset: 0,
             eof: false,
@@ -144,6 +146,12 @@ impl DecodeItem {
     /// The parsed header, once read.
     pub fn meta(&self) -> Option<&Arc<BundleMeta>> {
         self.meta.as_ref()
+    }
+
+    /// Byte offset inside the wire item where the encoded body starts, once
+    /// the header has been parsed.
+    pub fn body_offset(&self) -> Option<u64> {
+        self.body_offset
     }
 
     /// The outstanding request, if any, for hosts that need to see it again.
@@ -251,6 +259,7 @@ impl DecodeItem {
                     return Err(Error::CorruptPayload(check.commit()));
                 }
                 self.meta = Some(meta);
+                self.body_offset = Some(len as u64);
                 self.input = rest;
                 self.input_start = 0;
                 self.stage = Stage::Body;

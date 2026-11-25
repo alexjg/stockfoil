@@ -1,5 +1,7 @@
-//! Streaming body codec contracts, the built-in [`Concatenated`] codec, and
-//! the [`BufferedDecoder`] adapter for block-oriented formats.
+//! Symmetric streaming body codec contracts, the built-in [`Concatenated`]
+//! codec ([`ConcatenatedEncoder`] / [`ConcatenatedDecoder`]), and the
+//! [`BufferedEncoder`] / [`BufferedDecoder`] adapters for block-oriented
+//! formats.
 use crate::{
     admission::body::DecodeStatus,
     meta::{BundleMeta, FormatId},
@@ -33,7 +35,7 @@ use verus_proofs::{
 #[allow(unused_imports)]
 pub use verus_proofs::{
     canonical_payloads, emitted_is_prefix, remaining_payload_bytes, remaining_payload_bytes_step,
-    stream_remaining_work, total_bytes,
+    span_matches_last, span_present_for_last, stream_remaining_work, total_bytes,
 };
 
 verus! {
@@ -49,6 +51,123 @@ pub struct DecodeStep {
     pub consumed: usize,
     /// Protocol status for [`Reply::Decoded`](crate::Reply::Decoded).
     pub status: DecodeStatus,
+}
+
+/// Incremental body encoder paired with [`StreamDecoder`] via [`Codec`].
+///
+/// Feed each member in [`BundleMeta`] order by calling
+/// [`begin_member`](Self::begin_member) with its exact canonical byte length,
+/// zero or more [`write_chunk`](Self::write_chunk) calls totaling that length,
+/// and [`end_member`](Self::end_member), followed by a single
+/// [`finish`](Self::finish) call. Each method clears `output` before writing
+/// newly produced encoded bytes so callers can reuse one small buffer and flush
+/// it directly to storage or transport.
+///
+/// Block-oriented or cross-commit compressed formats that need all members
+/// before emitting the body can implement [`BlockEncoder`] and wrap it in
+/// [`BufferedEncoder`].
+pub trait StreamEncoder {
+    #[cfg(not(verus_keep_ghost))]
+    type Error: std::fmt::Display;
+    #[cfg(verus_keep_ghost)]
+    type Error;
+
+    open spec fn inv(&self) -> bool { true }
+    /// Total number of members expected for this bundle.
+    open spec fn expected_members(&self) -> nat { 0 }
+    /// Canonical payloads of members completed via `end_member` so far.
+    open spec fn completed_members(&self) -> Seq<Seq<u8>> { Seq::empty() }
+    /// Open member `(declared_len, bytes_written_so_far)`, if any.
+    open spec fn current_member(&self) -> Option<(nat, Seq<u8>)> { None }
+    /// Total encoded body bytes emitted across all calls so far.
+    open spec fn emitted(&self) -> Seq<u8> { Seq::empty() }
+    /// Whether [`finish`](Self::finish) has succeeded.
+    open spec fn finished(&self) -> bool { false }
+    /// Metadata targeted by this encoder (opt-in lossless contract).
+    open spec fn targets(&self, meta: &BundleMeta) -> bool { false }
+    /// Encoding relation established by [`finish`](Self::finish).
+    open spec fn produced(&self, meta: &BundleMeta, payloads: Seq<Seq<u8>>, body: Seq<u8>) -> bool {
+        false
+    }
+
+    fn begin_member(&mut self, len: u64, output: &mut Vec<u8>) -> (out: Result<(), Self::Error>)
+        requires
+            old(self).inv(),
+            !old(self).finished(),
+            old(self).current_member() is None,
+            old(self).completed_members().len() < old(self).expected_members(),
+        ensures
+            out is Ok ==> {
+                &&& final(self).inv()
+                &&& !final(self).finished()
+                &&& final(self).expected_members() == old(self).expected_members()
+                &&& final(self).completed_members() == old(self).completed_members()
+                &&& final(self).current_member() == Some((len as nat, Seq::<u8>::empty()))
+                &&& final(self).emitted() == old(self).emitted() + final(output)@
+                &&& forall|meta: &BundleMeta| #[trigger] old(self).targets(meta) ==> final(self).targets(meta)
+                &&& forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, body: Seq<u8>|
+                    #[trigger] final(self).produced(meta, payloads, body) ==> old(self).produced(meta, payloads, body)
+            };
+
+    fn write_chunk(&mut self, chunk: &[u8], output: &mut Vec<u8>) -> (out: Result<(), Self::Error>)
+        requires
+            old(self).inv(),
+            !old(self).finished(),
+            old(self).current_member() is Some,
+            old(self).current_member().unwrap().1.len() + chunk.len() <= old(self).current_member().unwrap().0,
+        ensures
+            out is Ok ==> {
+                &&& final(self).inv()
+                &&& !final(self).finished()
+                &&& final(self).expected_members() == old(self).expected_members()
+                &&& final(self).completed_members() == old(self).completed_members()
+                &&& final(self).current_member() == Some((
+                    old(self).current_member().unwrap().0,
+                    old(self).current_member().unwrap().1 + chunk@,
+                ))
+                &&& final(self).emitted() == old(self).emitted() + final(output)@
+                &&& forall|meta: &BundleMeta| #[trigger] old(self).targets(meta) ==> final(self).targets(meta)
+                &&& forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, body: Seq<u8>|
+                    #[trigger] final(self).produced(meta, payloads, body) ==> old(self).produced(meta, payloads, body)
+            };
+
+    fn end_member(&mut self, output: &mut Vec<u8>) -> (out: Result<(), Self::Error>)
+        requires
+            old(self).inv(),
+            !old(self).finished(),
+            old(self).current_member() is Some,
+            old(self).current_member().unwrap().1.len() == old(self).current_member().unwrap().0,
+        ensures
+            out is Ok ==> {
+                &&& final(self).inv()
+                &&& !final(self).finished()
+                &&& final(self).expected_members() == old(self).expected_members()
+                &&& final(self).completed_members()
+                    == old(self).completed_members().push(old(self).current_member().unwrap().1)
+                &&& final(self).current_member() is None
+                &&& final(self).emitted() == old(self).emitted() + final(output)@
+                &&& forall|meta: &BundleMeta| #[trigger] old(self).targets(meta) ==> final(self).targets(meta)
+                &&& forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, body: Seq<u8>|
+                    #[trigger] final(self).produced(meta, payloads, body) ==> old(self).produced(meta, payloads, body)
+            };
+
+    fn finish(&mut self, output: &mut Vec<u8>) -> (out: Result<(), Self::Error>)
+        requires
+            old(self).inv(),
+            !old(self).finished(),
+            old(self).current_member() is None,
+            old(self).completed_members().len() == old(self).expected_members(),
+        ensures
+            out is Ok ==> {
+                &&& final(self).inv()
+                &&& final(self).finished()
+                &&& final(self).expected_members() == old(self).expected_members()
+                &&& final(self).completed_members() == old(self).completed_members()
+                &&& final(self).current_member() is None
+                &&& final(self).emitted() == old(self).emitted() + final(output)@
+                &&& forall|meta: &BundleMeta| #[trigger] old(self).targets(meta) ==>
+                    old(self).produced(meta, old(self).completed_members(), final(self).emitted())
+            };
 }
 
 /// Incremental body decoder driven by [`Admission`](crate::Admission)
@@ -131,32 +250,29 @@ pub trait StreamDecoder {
                 };
 }
 
-/// Packs and unpacks commit payloads inside wire items across [`Document`](crate::Document),
-/// [`Replica`](crate::Replica), and streaming [`Ledger`](crate::Ledger) / [`Admission`](crate::Admission) hosts.
+/// Symmetric streaming bundle codec used across [`Document`](crate::Document),
+/// [`Replica`](crate::Replica), and out-of-core [`Ledger`](crate::Ledger) /
+/// [`Admission`](crate::Admission) hosts.
 ///
 /// A wire item—whether a 1-commit standalone item or an $N$-commit compacted
 /// fragment—consists of a header (managed by `stockfoil`) and a body (managed
 /// by your `Codec`). Each individual commit has **canonical payload bytes**,
 /// which are hashed to compute its [`CommitHash`](crate::CommitHash).
 ///
-/// - [`encode`](Self::encode) receives the item's [`BundleMeta`] (the authors
-///   and parent structure of all $N$ commits in ancestor-first order) and the
-///   slice of $N$ canonical payloads, and returns a single encoded body buffer.
-/// - [`decoder`](Self::decoder) constructs a [`StreamDecoder`] from the parsed
-///   (not yet authenticated) [`BundleMeta`] that streams the $N$ canonical
-///   payloads back in bounded chunks. Block-oriented codecs can implement
-///   [`BlockDecoder`] and return `BufferedDecoder<...>`.
-///
-/// **Lossless round-trip requirement:** Because receivers recompute each
-/// member's [`CommitHash`](crate::CommitHash) from the canonical bytes emitted
-/// by the decoder before verifying Ed25519 signatures, decoding an encoded body
-/// must yield the exact byte-for-byte canonical payload for each member.
+/// - [`encoder`](Self::encoder) opens a [`StreamEncoder`] for an outgoing
+///   bundle described by [`BundleMeta`].
+/// - [`decoder`](Self::decoder) opens a [`StreamDecoder`] for an incoming
+///   bundle described by [`BundleMeta`].
+/// - Block-oriented / cross-commit compressed formats can implement
+///   [`BlockEncoder`] / [`BlockDecoder`] and wrap them in [`BufferedEncoder`]
+///   / [`BufferedDecoder`].
 pub trait Codec {
     #[cfg(not(verus_keep_ghost))]
     type Error: std::fmt::Display;
     #[cfg(verus_keep_ghost)]
     type Error;
 
+    type Encoder: StreamEncoder<Error = Self::Error>;
     type Decoder: StreamDecoder<Error = Self::Error>;
 
     /// Opt in to the lossless body proof. Ordinary Rust implementors have
@@ -171,11 +287,20 @@ pub trait Codec {
 
     fn format(&self) -> &FormatId;
 
-    fn encode(&self, meta: &BundleMeta, members: &[Arc<[u8]>]) -> (out: Result<Vec<u8>, Self::Error>)
-        ensures self.lossless() && members.len() == meta.member_count() && out is Ok ==>
-            self.encodes(meta, canonical_payloads(members@), out->Ok_0@);
+    /// Construct a fresh streaming encoder for an outgoing bundle with `meta`.
+    fn encoder(&self, meta: &BundleMeta) -> (out: Self::Encoder)
+        ensures
+            out.inv(),
+            !out.finished(),
+            out.expected_members() == meta.member_count(),
+            out.completed_members() == Seq::<Seq<u8>>::empty(),
+            out.current_member() is None,
+            out.emitted() == Seq::<u8>::empty(),
+            self.lossless() ==> out.targets(meta),
+            self.lossless() ==> forall|payloads: Seq<Seq<u8>>, body: Seq<u8>|
+                #[trigger] out.produced(meta, payloads, body) ==> self.encodes(meta, payloads, body);
 
-    /// Construct a fresh streaming decoder for a bundle with header `meta`.
+    /// Construct a fresh streaming decoder for an incoming bundle with `meta`.
     /// Note that `meta` is structurally validated but not yet authenticated.
     fn decoder(&self, meta: &BundleMeta) -> (out: Self::Decoder)
         ensures
@@ -186,6 +311,62 @@ pub trait Codec {
             !out.input_ended(),
             self.lossless() ==> forall|payloads: Seq<Seq<u8>>, body: Seq<u8>|
                 #[trigger] self.encodes(meta, payloads, body) ==> out.tracks(meta, payloads, body);
+}
+
+/// Drive `codec.encoder(meta)` to completion over an in-memory slice of
+/// canonical member payloads.
+#[verifier::spinoff_prover]
+pub fn encode_body<C: Codec>(codec: &C, meta: &BundleMeta, members: &[Arc<[u8]>])
+    -> (out: Result<Vec<u8>, C::Error>)
+    requires members.len() == meta.member_count(),
+    ensures codec.lossless() && out is Ok ==>
+        codec.encodes(meta, canonical_payloads(members@), out->Ok_0@),
+{
+    let mut enc = codec.encoder(meta);
+    let mut out: Vec<u8> = Vec::new();
+    let mut scratch: Vec<u8> = Vec::new();
+    let ghost all = canonical_payloads(members@);
+    let mut i: usize = 0;
+    proof { assert(all.take(0) =~= Seq::<Seq<u8>>::empty()); }
+    while i < members.len()
+        invariant
+            i <= members.len(),
+            members.len() == meta.member_count(),
+            all == canonical_payloads(members@),
+            enc.inv(),
+            !enc.finished(),
+            enc.expected_members() == meta.member_count(),
+            enc.completed_members() == all.take(i as int),
+            enc.current_member() is None,
+            enc.emitted() == out@,
+            codec.lossless() ==> enc.targets(meta),
+            codec.lossless() ==> forall|payloads: Seq<Seq<u8>>, body: Seq<u8>|
+                #[trigger] enc.produced(meta, payloads, body) ==> codec.encodes(meta, payloads, body),
+        decreases members.len() - i,
+    {
+        let member: &[u8] = &members[i];
+        enc.begin_member(member.len() as u64, &mut scratch)?;
+        out.extend_from_slice(&scratch);
+        enc.write_chunk(member, &mut scratch)?;
+        out.extend_from_slice(&scratch);
+        enc.end_member(&mut scratch)?;
+        out.extend_from_slice(&scratch);
+        proof {
+            assert(all[i as int] == member@);
+            assert(Seq::<u8>::empty() + member@ =~= member@);
+            assert(all.take((i + 1) as int) =~= all.take(i as int).push(member@));
+        }
+        i += 1;
+    }
+    proof { assert(all.take(i as int) =~= all); }
+    let ghost before_finish = out@;
+    enc.finish(&mut scratch)?;
+    out.extend_from_slice(&scratch);
+    proof {
+        assert(out@ =~= before_finish + scratch@);
+        assert(out@ =~= enc.emitted());
+    }
+    Ok(out)
 }
 
 /// Drive `codec.decoder(meta)` to completion over an in-memory `body` buffer.
@@ -260,11 +441,12 @@ pub fn decode_body<C: Codec>(codec: &C, meta: &BundleMeta, body: &[u8])
 /// A simple [`Codec`] that concatenates each member's canonical payload with a
 /// 64-bit little-endian length prefix.
 ///
-/// Useful when getting started or when individual commit payloads are already
-/// self-contained and do not need cross-commit fragment compression. Its
-/// streaming [`ConcatenatedDecoder`] runs in $O(1)$ memory and can be used with
-/// both [`Document`](crate::Document) and [`Ledger`](crate::Ledger) /
-/// [`Admission`](crate::Admission).
+/// Both [`ConcatenatedEncoder`] and [`ConcatenatedDecoder`] run in $O(1)$
+/// memory, work identically with [`Document`](crate::Document) and out-of-core
+/// [`Ledger`](crate::Ledger) / [`Admission`](crate::Admission), and track exact
+/// body-relative member byte spans (`last_member_span`) so hosts can address
+/// payloads directly inside archived wire items without a separate payload
+/// spool.
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, Clone))]
 pub struct Concatenated {
     format: FormatId,
@@ -275,33 +457,328 @@ impl Concatenated {
         ensures out.lossless(), out.format_view() == format,
     { Self { format } }
 
+    /// Infallibly encode an in-memory slice of canonical member payloads via
+    /// [`ConcatenatedEncoder`].
     #[verifier::spinoff_prover]
-    fn encode_members(members: &[Arc<[u8]>]) -> (out: Vec<u8>)
+    pub fn encode_members(members: &[Arc<[u8]>]) -> (out: Vec<u8>)
         ensures Self::decode_model(out@, members.len() as nat) == Ok(canonical_payloads(members@)),
     {
-        let mut out = Vec::new();
-        let mut i = 0usize;
+        let mut enc = ConcatenatedEncoder::new(members.len());
+        let mut out: Vec<u8> = Vec::new();
+        let mut scratch: Vec<u8> = Vec::new();
         let ghost all = canonical_payloads(members@);
-        assert(all.take(0) =~= Seq::<Seq<u8>>::empty());
+        let mut i: usize = 0;
+        proof { assert(all.take(0) =~= Seq::<Seq<u8>>::empty()); }
         while i < members.len()
-            invariant i <= members.len(), all == canonical_payloads(members@),
-                parse_body(out@, i as nat) == Ok(all.take(i as int)),
+            invariant
+                i <= members.len(),
+                all == canonical_payloads(members@),
+                enc.inv(),
+                !enc.finished(),
+                enc.expected_members() == members.len() as nat,
+                enc.completed_members() == all.take(i as int),
+                enc.current_member() is None,
+                enc.emitted() == out@,
             decreases members.len() - i,
         {
-            let ghost before = out@;
             let member: &[u8] = &members[i];
-            encode_u64(&mut out, member.len() as u64);
-            out.extend_from_slice(member);
+            enc.begin_member(member.len() as u64, &mut scratch).unwrap();
+            out.extend_from_slice(&scratch);
+            enc.write_chunk(member, &mut scratch).unwrap();
+            out.extend_from_slice(&scratch);
+            enc.end_member(&mut scratch).unwrap();
+            out.extend_from_slice(&scratch);
             proof {
                 assert(all[i as int] == member@);
-                assert(out@ =~= before + encoded_member(member@));
-                append_member(before, i as nat, all.take(i as int), member@);
-                assert(all.take(i + 1) =~= all.take(i as int).push(member@));
+                assert(Seq::<u8>::empty() + member@ =~= member@);
+                assert(all.take((i + 1) as int) =~= all.take(i as int).push(member@));
             }
             i += 1;
         }
-        assert(all.take(i as int) =~= all);
+        proof { assert(all.take(i as int) =~= all); }
+        let ghost before_finish = out@;
+        enc.finish(&mut scratch).unwrap();
+        out.extend_from_slice(&scratch);
+        proof {
+            assert(out@ =~= before_finish + scratch@);
+            assert(out@ =~= enc.emitted());
+            assert(parse_body(out@, members.len() as nat) == Ok(all));
+        }
         out
+    }
+}
+
+/// Constant-memory streaming encoder for [`Concatenated`]-framed bundle bodies
+/// (`u64` little-endian byte length followed by canonical bytes per member).
+///
+/// Construct via [`Concatenated::encoder`] or directly via [`Self::new`] when
+/// streaming exports from out-of-core [`Ledger`](crate::Ledger) storage.
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, Clone))]
+pub struct ConcatenatedEncoder {
+    members_left: usize,
+    remaining: Option<u64>,
+    finished: bool,
+    body_pos: Option<u64>,
+    member_start: Option<u64>,
+    member_len: u64,
+    last_span: Option<(u64, u64)>,
+    #[cfg(verus_keep_ghost)]
+    ghost_total_members: Ghost<nat>,
+    #[cfg(verus_keep_ghost)]
+    ghost_completed: Ghost<Seq<Seq<u8>>>,
+    #[cfg(verus_keep_ghost)]
+    ghost_current: Ghost<Option<(nat, Seq<u8>)>>,
+    #[cfg(verus_keep_ghost)]
+    ghost_emitted: Ghost<Seq<u8>>,
+    #[cfg(verus_keep_ghost)]
+    ghost_completed_emitted: Ghost<Seq<u8>>,
+}
+
+impl ConcatenatedEncoder {
+    /// Create a streaming encoder expecting `members` canonical payloads.
+    pub fn new(members: usize) -> (out: Self)
+        ensures
+            out.inv(),
+            !out.finished(),
+            out.expected_members() == members as nat,
+            out.completed_members() == Seq::<Seq<u8>>::empty(),
+            out.current_member() is None,
+            out.emitted() == Seq::<u8>::empty(),
+            out.last_member_span_view() is None,
+            forall|meta: &BundleMeta| meta.member_count() == members as nat ==> #[trigger] out.targets(meta),
+            forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, body: Seq<u8>|
+                #[trigger] out.produced(meta, payloads, body) ==>
+                    (payloads.len() == meta.member_count()
+                     && Concatenated::decode_model(body, meta.member_count()) == Ok(payloads)),
+    {
+        let out = Self {
+            members_left: members,
+            remaining: None,
+            finished: false,
+            body_pos: Some(0),
+            member_start: None,
+            member_len: 0,
+            last_span: None,
+            #[cfg(verus_keep_ghost)]
+            ghost_total_members: Ghost(members as nat),
+            #[cfg(verus_keep_ghost)]
+            ghost_completed: Ghost(Seq::empty()),
+            #[cfg(verus_keep_ghost)]
+            ghost_current: Ghost(None),
+            #[cfg(verus_keep_ghost)]
+            ghost_emitted: Ghost(Seq::empty()),
+            #[cfg(verus_keep_ghost)]
+            ghost_completed_emitted: Ghost(Seq::empty()),
+        };
+        proof {
+            assert(parse_body(Seq::<u8>::empty(), 0) == Ok(Seq::<Seq<u8>>::empty()));
+        }
+        out
+    }
+
+    pub closed spec fn last_member_span_view(&self) -> Option<(u64, u64)> { self.last_span }
+
+    /// Body-relative `(offset, len)` of the member most recently completed by
+    /// [`StreamEncoder::end_member`]. Add `export.header.len() as u64` to obtain
+    /// the exact byte range of that member's canonical payload inside the wire
+    /// item file.
+    pub fn last_member_span(&self) -> (out: Option<(u64, u64)>)
+        requires self.inv(),
+        ensures
+            out == self.last_member_span_view(),
+            span_matches_last(self.emitted(), self.completed_members(), out),
+            self.completed_members().len() > 0 ==> span_present_for_last(self.emitted(), out),
+    {
+        self.last_span
+    }
+}
+
+impl StreamEncoder for ConcatenatedEncoder {
+    type Error = &'static str;
+
+    closed spec fn inv(&self) -> bool {
+        &&& self.ghost_completed@.len() + self.members_left == self.ghost_total_members@
+        &&& (self.finished ==> self.members_left == 0 && self.remaining is None)
+        &&& (self.remaining is Some <==> self.ghost_current@ is Some)
+        &&& parse_body(self.ghost_completed_emitted@, self.ghost_completed@.len()) == Ok(self.ghost_completed@)
+        &&& self.body_pos == if self.ghost_emitted@.len() <= u64::MAX { Some(self.ghost_emitted@.len() as u64) } else { None }
+        &&& span_matches_last(self.ghost_emitted@, self.ghost_completed@, self.last_span)
+        &&& (self.ghost_completed@.len() > 0 ==> span_present_for_last(self.ghost_emitted@, self.last_span))
+        &&& match self.ghost_current@ {
+            None => {
+                &&& self.remaining is None
+                &&& self.ghost_emitted@ == self.ghost_completed_emitted@
+            },
+            Some((declared, written)) => {
+                &&& self.members_left > 0
+                &&& self.remaining is Some
+                &&& written.len() + self.remaining.unwrap() == declared
+                &&& declared <= u64::MAX
+                &&& declared <= usize::MAX
+                &&& self.member_len == declared
+                &&& self.ghost_emitted@ == self.ghost_completed_emitted@
+                    + vstd::bytes::spec_u64_to_le_bytes(declared as u64) + written
+                &&& self.member_start == if self.ghost_completed_emitted@.len() + 8 <= u64::MAX {
+                        Some((self.ghost_completed_emitted@.len() + 8) as u64)
+                    } else {
+                        None
+                    }
+            },
+        }
+    }
+
+    closed spec fn expected_members(&self) -> nat { self.ghost_total_members@ }
+    closed spec fn completed_members(&self) -> Seq<Seq<u8>> { self.ghost_completed@ }
+    closed spec fn current_member(&self) -> Option<(nat, Seq<u8>)> { self.ghost_current@ }
+    closed spec fn emitted(&self) -> Seq<u8> { self.ghost_emitted@ }
+    closed spec fn finished(&self) -> bool { self.finished }
+
+    closed spec fn targets(&self, meta: &BundleMeta) -> bool {
+        meta.member_count() == self.ghost_total_members@
+    }
+
+    closed spec fn produced(&self, meta: &BundleMeta, payloads: Seq<Seq<u8>>, body: Seq<u8>) -> bool {
+        payloads.len() == meta.member_count()
+            && Concatenated::decode_model(body, meta.member_count()) == Ok(payloads)
+    }
+
+    #[verifier::spinoff_prover]
+    fn begin_member(&mut self, len: u64, output: &mut Vec<u8>) -> (out: Result<(), Self::Error>)
+        ensures
+            len <= usize::MAX ==> out is Ok,
+            out is Ok ==> final(self).last_member_span_view() == old(self).last_member_span_view(),
+    {
+        output.clear();
+        if self.finished || self.remaining.is_some() || self.members_left == 0 {
+            return Err("unexpected begin_member");
+        }
+        if len as u128 > usize::MAX as u128 {
+            return Err("member length overflow");
+        }
+        let ghost before_emitted = self.ghost_emitted@;
+        encode_u64(output, len);
+        self.body_pos = match self.body_pos {
+            Some(p) => p.checked_add(8),
+            None => None,
+        };
+        self.member_start = self.body_pos;
+        self.member_len = len;
+        self.remaining = Some(len);
+        #[cfg(verus_keep_ghost)]
+        {
+            self.ghost_current = Ghost(Some((len as nat, Seq::empty())));
+            self.ghost_emitted = Ghost(before_emitted + output@);
+        }
+        proof {
+            vstd::bytes::spec_u64_to_le_bytes_to_open(len);
+            assert(vstd::bytes::spec_u64_to_le_bytes(len).len() == 8);
+            assert(output@ =~= vstd::bytes::spec_u64_to_le_bytes(len));
+            assert(self.ghost_emitted@ =~= before_emitted + vstd::bytes::spec_u64_to_le_bytes(len) + Seq::<u8>::empty());
+            if let Some((start, slen)) = self.last_span {
+                assert(self.ghost_emitted@.subrange(start as int, (start as int) + (slen as int))
+                    =~= before_emitted.subrange(start as int, (start as int) + (slen as int)));
+            }
+        }
+        Ok(())
+    }
+
+    #[verifier::spinoff_prover]
+    fn write_chunk(&mut self, chunk: &[u8], output: &mut Vec<u8>) -> (out: Result<(), Self::Error>)
+        ensures
+            out is Ok,
+            final(self).last_member_span_view() == old(self).last_member_span_view(),
+    {
+        output.clear();
+        let rem = match self.remaining {
+            Some(r) => r,
+            None => return Err("write_chunk without open member"),
+        };
+        if (chunk.len() as u64) > rem {
+            return Err("member chunk exceeds declared length");
+        }
+        let ghost before_emitted = self.ghost_emitted@;
+        let ghost (declared, written) = self.ghost_current@.unwrap();
+        output.extend_from_slice(chunk);
+        self.remaining = Some(rem - chunk.len() as u64);
+        self.body_pos = match self.body_pos {
+            Some(p) => p.checked_add(chunk.len() as u64),
+            None => None,
+        };
+        #[cfg(verus_keep_ghost)]
+        {
+            self.ghost_current = Ghost(Some((declared, written + chunk@)));
+            self.ghost_emitted = Ghost(before_emitted + chunk@);
+        }
+        proof {
+            assert(output@ =~= chunk@);
+            assert(self.ghost_emitted@ =~= self.ghost_completed_emitted@
+                + vstd::bytes::spec_u64_to_le_bytes(declared as u64) + (written + chunk@));
+            if let Some((start, slen)) = self.last_span {
+                assert(self.ghost_emitted@.subrange(start as int, (start as int) + (slen as int))
+                    =~= before_emitted.subrange(start as int, (start as int) + (slen as int)));
+            }
+        }
+        Ok(())
+    }
+
+    #[verifier::spinoff_prover]
+    fn end_member(&mut self, output: &mut Vec<u8>) -> (out: Result<(), Self::Error>)
+        ensures
+            out is Ok,
+            span_matches_last(final(self).emitted(), final(self).completed_members(), final(self).last_member_span_view()),
+            span_present_for_last(final(self).emitted(), final(self).last_member_span_view()),
+    {
+        output.clear();
+        match self.remaining {
+            Some(0) => {},
+            _ => return Err("member bytes incomplete"),
+        }
+        let ghost before_completed = self.ghost_completed@;
+        let ghost before_completed_emitted = self.ghost_completed_emitted@;
+        let ghost (declared, written) = self.ghost_current@.unwrap();
+        self.remaining = None;
+        self.members_left -= 1;
+        self.last_span = match self.member_start {
+            Some(start) => Some((start, self.member_len)),
+            None => None,
+        };
+        #[cfg(verus_keep_ghost)]
+        {
+            self.ghost_completed = Ghost(before_completed.push(written));
+            self.ghost_current = Ghost(None);
+            self.ghost_completed_emitted = Ghost(self.ghost_emitted@);
+        }
+        proof {
+            vstd::bytes::spec_u64_to_le_bytes_to_open(declared as u64);
+            assert(vstd::bytes::spec_u64_to_le_bytes(declared as u64).len() == 8);
+            assert(written.len() == declared);
+            assert(self.ghost_emitted@ =~= before_completed_emitted + encoded_member(written));
+            append_member(before_completed_emitted, before_completed.len(), before_completed, written);
+            assert(self.ghost_emitted@ + output@ =~= self.ghost_emitted@);
+            if let Some((start, slen)) = self.last_span {
+                assert(start as int == before_completed_emitted.len() + 8);
+                assert(slen as int == written.len());
+                assert(self.ghost_emitted@.subrange(start as int, (start as int) + (slen as int)) =~= written);
+            }
+        }
+        Ok(())
+    }
+
+    #[verifier::spinoff_prover]
+    fn finish(&mut self, output: &mut Vec<u8>) -> (out: Result<(), Self::Error>)
+        ensures out is Ok,
+    {
+        output.clear();
+        if self.finished || self.remaining.is_some() || self.members_left != 0 {
+            return Err("incomplete bundle");
+        }
+        self.finished = true;
+        proof {
+            assert(self.ghost_emitted@ + output@ =~= self.ghost_emitted@);
+            assert(self.ghost_completed@.len() == self.ghost_total_members@);
+            assert(parse_body(self.ghost_emitted@, self.ghost_total_members@) == Ok(self.ghost_completed@));
+        }
+        Ok(())
     }
 }
 
@@ -319,6 +796,10 @@ pub struct ConcatenatedDecoder {
     remaining: Option<u64>,
     finished: bool,
     input_ended: bool,
+    body_pos: Option<u64>,
+    member_start: Option<u64>,
+    member_len: u64,
+    last_span: Option<(u64, u64)>,
     #[cfg(verus_keep_ghost)]
     pub(crate) ghost_total_members: Ghost<nat>,
     #[cfg(verus_keep_ghost)]
@@ -336,6 +817,7 @@ impl ConcatenatedDecoder {
             out.emitted() == (Seq::<Seq<u8>>::empty(), Seq::<u8>::empty()),
             !out.finished(),
             !out.input_ended(),
+            out.last_member_span_view() is None,
             forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, full_body: Seq<u8>|
                 meta.member_count() == members as nat
                 && Concatenated::decode_model(full_body, members as nat) == Ok(payloads)
@@ -348,6 +830,10 @@ impl ConcatenatedDecoder {
             remaining: None,
             finished: false,
             input_ended: false,
+            body_pos: Some(0),
+            member_start: None,
+            member_len: 0,
+            last_span: None,
             #[cfg(verus_keep_ghost)]
             ghost_total_members: Ghost(members as nat),
             #[cfg(verus_keep_ghost)]
@@ -369,6 +855,22 @@ impl ConcatenatedDecoder {
             }
         }
         out
+    }
+
+    pub closed spec fn last_member_span_view(&self) -> Option<(u64, u64)> { self.last_span }
+
+    /// Body-relative `(offset, len)` of the member most recently completed by
+    /// [`DecodeStatus::EndMember`]. Add [`Admission::body_offset`](crate::Admission::body_offset)
+    /// to obtain the exact byte range of that member's canonical payload inside
+    /// the stored wire item.
+    pub fn last_member_span(&self) -> (out: Option<(u64, u64)>)
+        requires self.inv(),
+        ensures
+            out == self.last_member_span_view(),
+            span_matches_last(self.consumed(), self.emitted().0, out),
+            self.emitted().0.len() > 0 ==> span_present_for_last(self.consumed(), out),
+    {
+        self.last_span
     }
 
     fn read_u64_le(b: &[u8; 8]) -> (out: u64)
@@ -393,6 +895,10 @@ impl ConcatenatedDecoder {
             final(self).remaining == old(self).remaining,
             final(self).finished == old(self).finished,
             final(self).input_ended == old(self).input_ended,
+            final(self).body_pos == old(self).body_pos,
+            final(self).member_start == old(self).member_start,
+            final(self).member_len == old(self).member_len,
+            final(self).last_span == old(self).last_span,
             final(self).ghost_total_members == old(self).ghost_total_members,
             final(self).ghost_consumed == old(self).ghost_consumed,
             final(self).ghost_emitted == old(self).ghost_emitted,
@@ -414,6 +920,10 @@ impl ConcatenatedDecoder {
                 self.remaining == old(self).remaining,
                 self.finished == old(self).finished,
                 self.input_ended == old(self).input_ended,
+                self.body_pos == old(self).body_pos,
+                self.member_start == old(self).member_start,
+                self.member_len == old(self).member_len,
+                self.last_span == old(self).last_span,
                 self.ghost_total_members == old(self).ghost_total_members,
                 self.ghost_consumed == old(self).ghost_consumed,
                 self.ghost_emitted == old(self).ghost_emitted,
@@ -536,9 +1046,17 @@ impl ConcatenatedDecoder {
         }
         let new_consumed = consumed + take;
         let new_rem = rem - take as u64;
+        self.body_pos = match self.body_pos {
+            Some(p) => p.checked_add(take as u64),
+            None => None,
+        };
         if new_rem == 0 {
             self.remaining = None;
             self.members_left -= 1;
+            self.last_span = match self.member_start {
+                Some(start) => Some((start, self.member_len)),
+                None => None,
+            };
             if eof && new_consumed == input.len() {
                 self.input_ended = true;
             }
@@ -548,6 +1066,16 @@ impl ConcatenatedDecoder {
                 self.ghost_emitted = Ghost(extend_decoded_prefix(orig_self.emitted(), output@, DecodeStatus::EndMember));
             }
             proof {
+                assert(self.consumed() =~= mid_self.consumed() + output@) by {
+                    assert(input@.take(new_consumed as int) =~= input@.take(consumed as int) + output@);
+                }
+                if let Some((start, slen)) = self.last_span {
+                    let s = start as int;
+                    let p_len = mid_self.emitted().1.len() as int;
+                    assert(mid_self.consumed().len() == s + p_len);
+                    assert(mid_self.consumed().subrange(s, s + p_len) == mid_self.emitted().1);
+                    assert(self.consumed().subrange(s, s + (slen as int)) =~= mid_self.emitted().1 + output@);
+                }
                 assert forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, full_body: Seq<u8>|
                     #[trigger] orig_self.tracks(meta, payloads, full_body)
                     && orig_self.consumed().len() + input.len() <= full_body.len()
@@ -592,6 +1120,18 @@ impl ConcatenatedDecoder {
             self.ghost_emitted = Ghost(extend_decoded_prefix(orig_self.emitted(), output@, status));
         }
         proof {
+            assert(self.consumed() =~= mid_self.consumed() + output@) by {
+                assert(input@.take(new_consumed as int) =~= input@.take(consumed as int) + output@);
+            }
+            if let Some(start) = self.member_start {
+                let s = start as int;
+                let old_p = mid_self.emitted().1.len() as int;
+                assert(self.consumed().subrange(s, s + old_p + take as int) =~= mid_self.emitted().1 + output@);
+            }
+            if let Some((start, slen)) = self.last_span {
+                assert(self.consumed().subrange(start as int, (start as int) + (slen as int))
+                    =~= mid_self.consumed().subrange(start as int, (start as int) + (slen as int)));
+            }
             assert forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, full_body: Seq<u8>|
                 #[trigger] orig_self.tracks(meta, payloads, full_body)
                 && orig_self.consumed().len() + input.len() <= full_body.len()
@@ -611,10 +1151,34 @@ impl StreamDecoder for ConcatenatedDecoder {
 
     closed spec fn inv(&self) -> bool {
         &&& self.length_have < 8
-        &&& (self.remaining is Some ==> self.members_left > 0 && self.length_have == 0 && self.remaining.unwrap() > 0)
+        &&& (self.remaining is None ==> self.ghost_emitted@.1.len() == 0)
+        &&& (self.remaining is Some ==> {
+            let rem = self.remaining.unwrap();
+            let p_len = self.ghost_emitted@.1.len();
+            &&& self.members_left > 0
+            &&& self.length_have == 0
+            &&& rem > 0
+            &&& p_len + rem == self.member_len
+            &&& p_len <= self.ghost_consumed@.len()
+            &&& self.member_start == if self.ghost_consumed@.len() - p_len <= u64::MAX {
+                    Some((self.ghost_consumed@.len() - p_len) as u64)
+                } else {
+                    None
+                }
+            &&& (self.member_start is Some ==>
+                self.ghost_consumed@.subrange(self.member_start.unwrap() as int, self.ghost_consumed@.len() as int)
+                    == self.ghost_emitted@.1)
+        })
         &&& (self.members_left == 0 ==> self.length_have == 0 && self.remaining is None)
         &&& (self.finished ==> self.members_left == 0 && self.input_ended)
         &&& self.ghost_emitted@.0.len() + self.members_left == self.ghost_total_members@
+        &&& self.body_pos == if self.ghost_consumed@.len() <= u64::MAX {
+                Some(self.ghost_consumed@.len() as u64)
+            } else {
+                None
+            }
+        &&& span_matches_last(self.ghost_consumed@, self.ghost_emitted@.0, self.last_span)
+        &&& (self.ghost_emitted@.0.len() > 0 ==> span_present_for_last(self.ghost_consumed@, self.last_span))
     }
 
     closed spec fn consumed(&self) -> Seq<u8> { self.ghost_consumed@ }
@@ -700,6 +1264,10 @@ impl StreamDecoder for ConcatenatedDecoder {
         if self.remaining.is_none() {
             let ghost start_have = self.length_have;
             consumed = self.read_length_bytes(input);
+            self.body_pos = match self.body_pos {
+                Some(p) => p.checked_add(consumed as u64),
+                None => None,
+            };
             if self.length_have < 8 {
                 #[cfg(verus_keep_ghost)]
                 {
@@ -724,6 +1292,10 @@ impl StreamDecoder for ConcatenatedDecoder {
                     assert(output@ =~= Seq::<u8>::empty());
                     assert(orig_self.emitted().1 + output@ =~= orig_self.emitted().1);
                     assert(extend_decoded_prefix(orig_self.emitted(), output@, DecodeStatus::NeedInput) == orig_self.emitted());
+                    if let Some((start, slen)) = self.last_span {
+                        assert(self.consumed().subrange(start as int, (start as int) + (slen as int))
+                            =~= orig_self.consumed().subrange(start as int, (start as int) + (slen as int)));
+                    }
                     assert forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, full_body: Seq<u8>|
                         #[trigger] orig_self.tracks(meta, payloads, full_body)
                         && orig_self.consumed().len() + input.len() <= full_body.len()
@@ -741,8 +1313,14 @@ impl StreamDecoder for ConcatenatedDecoder {
             }
             let member_len = Self::read_u64_le(&self.length_buf);
             self.length_have = 0;
+            self.member_start = self.body_pos;
+            self.member_len = member_len;
             if member_len == 0 {
                 self.members_left -= 1;
+                self.last_span = match self.member_start {
+                    Some(start) => Some((start, 0)),
+                    None => None,
+                };
                 if eof && consumed == input.len() {
                     self.input_ended = true;
                 }
@@ -753,6 +1331,10 @@ impl StreamDecoder for ConcatenatedDecoder {
                 }
                 proof {
                     assert(output@ =~= Seq::<u8>::empty());
+                    if let Some((start, slen)) = self.last_span {
+                        assert(slen == 0);
+                        assert(self.consumed().subrange(start as int, start as int) =~= Seq::<u8>::empty());
+                    }
                     assert forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, full_body: Seq<u8>|
                         #[trigger] orig_self.tracks(meta, payloads, full_body)
                         && orig_self.consumed().len() + input.len() <= full_body.len()
@@ -770,6 +1352,13 @@ impl StreamDecoder for ConcatenatedDecoder {
                 self.ghost_consumed = Ghost(orig_self.consumed() + input@.take(consumed as int));
             }
             proof {
+                if let Some((start, slen)) = self.last_span {
+                    assert(self.consumed().subrange(start as int, (start as int) + (slen as int))
+                        =~= orig_self.consumed().subrange(start as int, (start as int) + (slen as int)));
+                }
+                if let Some(start) = self.member_start {
+                    assert(self.consumed().subrange(start as int, self.consumed().len() as int) =~= Seq::<u8>::empty());
+                }
                 assert forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, full_body: Seq<u8>|
                     #[trigger] orig_self.tracks(meta, payloads, full_body)
                     && orig_self.consumed().len() + input.len() <= full_body.len()
@@ -813,6 +1402,7 @@ impl StreamDecoder for ConcatenatedDecoder {
 
 impl Codec for Concatenated {
     type Error = &'static str;
+    type Encoder = ConcatenatedEncoder;
     type Decoder = ConcatenatedDecoder;
 
     open spec fn lossless(&self) -> bool { true }
@@ -823,15 +1413,187 @@ impl Codec for Concatenated {
 
     fn format(&self) -> (out: &FormatId) ensures *out == self.format_view(), { &self.format }
 
-    fn encode(&self, _meta: &BundleMeta, members: &[Arc<[u8]>]) -> (out: Result<Vec<u8>, Self::Error>)
-        ensures out is Ok && Self::decode_model(out->Ok_0@, members.len() as nat) == Ok(canonical_payloads(members@)),
+    fn encoder(&self, meta: &BundleMeta) -> (out: Self::Encoder)
     {
-        Ok(Self::encode_members(members))
+        ConcatenatedEncoder::new(meta.len())
     }
 
     fn decoder(&self, meta: &BundleMeta) -> (out: Self::Decoder)
     {
         ConcatenatedDecoder::new(meta.len())
+    }
+}
+
+/// Whole-body encoder for block-oriented or cross-commit compressed formats
+/// (such as dictionary or columnar codecs), adapted into a [`StreamEncoder`]
+/// via [`BufferedEncoder`].
+pub trait BlockEncoder {
+    #[cfg(not(verus_keep_ghost))]
+    type Error: std::fmt::Display;
+    #[cfg(verus_keep_ghost)]
+    type Error;
+
+    open spec fn inv(&self) -> bool { true }
+    open spec fn expected_members(&self) -> nat { 0 }
+    open spec fn targets(&self, meta: &BundleMeta) -> bool { false }
+    open spec fn produced(&self, meta: &BundleMeta, payloads: Seq<Seq<u8>>, body: Seq<u8>) -> bool {
+        false
+    }
+
+    /// Encode all `members` into a single bundle body buffer.
+    fn encode_block(&mut self, members: &[Arc<[u8]>]) -> (out: Result<Vec<u8>, Self::Error>)
+        requires old(self).inv(), members.len() == old(self).expected_members(),
+        ensures
+            out is Ok ==> {
+                &&& final(self).inv()
+                &&& final(self).expected_members() == old(self).expected_members()
+                &&& forall|meta: &BundleMeta|
+                    #[trigger] old(self).targets(meta) ==>
+                        old(self).produced(meta, canonical_payloads(members@), out->Ok_0@)
+            };
+}
+
+/// Adapts any whole-body [`BlockEncoder`] into a verified [`StreamEncoder`].
+///
+/// Accumulates canonical payloads across `begin_member` / `write_chunk` /
+/// `end_member`, and invokes [`BlockEncoder::encode_block`] once during
+/// [`StreamEncoder::finish`].
+pub struct BufferedEncoder<E> {
+    encoder: E,
+    members_expected: usize,
+    members: Vec<Arc<[u8]>>,
+    current: Option<(u64, Vec<u8>)>,
+    finished: bool,
+    #[cfg(verus_keep_ghost)]
+    ghost_emitted: Ghost<Seq<u8>>,
+}
+
+impl<E: BlockEncoder> BufferedEncoder<E> {
+    pub fn new(encoder: E, members_expected: usize) -> (out: Self)
+        requires encoder.inv(), encoder.expected_members() == members_expected as nat,
+        ensures
+            out.inv(),
+            !out.finished(),
+            out.expected_members() == members_expected as nat,
+            out.completed_members() == Seq::<Seq<u8>>::empty(),
+            out.current_member() is None,
+            out.emitted() == Seq::<u8>::empty(),
+            forall|meta: &BundleMeta| #[trigger] encoder.targets(meta) ==> out.targets(meta),
+            forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, body: Seq<u8>|
+                #[trigger] out.produced(meta, payloads, body) ==> encoder.produced(meta, payloads, body),
+    {
+        Self {
+            encoder,
+            members_expected,
+            members: Vec::with_capacity(members_expected),
+            current: None,
+            finished: false,
+            #[cfg(verus_keep_ghost)]
+            ghost_emitted: Ghost(Seq::empty()),
+        }
+    }
+}
+
+impl<E: BlockEncoder> StreamEncoder for BufferedEncoder<E> {
+    type Error = E::Error;
+
+    closed spec fn inv(&self) -> bool {
+        &&& self.encoder.inv()
+        &&& self.encoder.expected_members() == self.members_expected as nat
+        &&& self.members.len() <= self.members_expected
+        &&& (self.finished ==> self.members.len() == self.members_expected && self.current is None)
+        &&& (!self.finished ==> self.ghost_emitted@.len() == 0)
+        &&& match self.current {
+            None => true,
+            Some((declared, buf)) => {
+                &&& self.members.len() < self.members_expected
+                &&& buf@.len() <= declared
+            },
+        }
+    }
+
+    closed spec fn expected_members(&self) -> nat { self.members_expected as nat }
+    closed spec fn completed_members(&self) -> Seq<Seq<u8>> { canonical_payloads(self.members@) }
+
+    closed spec fn current_member(&self) -> Option<(nat, Seq<u8>)> {
+        match self.current {
+            None => None,
+            Some((declared, buf)) => Some((declared as nat, buf@)),
+        }
+    }
+
+    closed spec fn emitted(&self) -> Seq<u8> { self.ghost_emitted@ }
+    closed spec fn finished(&self) -> bool { self.finished }
+
+    closed spec fn targets(&self, meta: &BundleMeta) -> bool { self.encoder.targets(meta) }
+
+    closed spec fn produced(&self, meta: &BundleMeta, payloads: Seq<Seq<u8>>, body: Seq<u8>) -> bool {
+        self.encoder.produced(meta, payloads, body)
+    }
+
+    #[verifier::spinoff_prover]
+    fn begin_member(&mut self, len: u64, output: &mut Vec<u8>) -> (out: Result<(), Self::Error>)
+        ensures out is Ok,
+    {
+        output.clear();
+        let cap = if len as u128 <= 65536 { len as usize } else { 65536 };
+        self.current = Some((len, Vec::with_capacity(cap)));
+        proof {
+            assert(self.ghost_emitted@ + output@ =~= self.ghost_emitted@);
+        }
+        Ok(())
+    }
+
+    #[verifier::spinoff_prover]
+    fn write_chunk(&mut self, chunk: &[u8], output: &mut Vec<u8>) -> (out: Result<(), Self::Error>)
+        ensures out is Ok,
+    {
+        output.clear();
+        let (declared, mut buf) = self.current.take().unwrap();
+        let ghost before_buf = buf@;
+        buf.extend_from_slice(chunk);
+        self.current = Some((declared, buf));
+        proof {
+            assert(buf@ =~= before_buf + chunk@);
+            assert(self.ghost_emitted@ + output@ =~= self.ghost_emitted@);
+        }
+        Ok(())
+    }
+
+    #[verifier::spinoff_prover]
+    fn end_member(&mut self, output: &mut Vec<u8>) -> (out: Result<(), Self::Error>)
+        ensures out is Ok,
+    {
+        output.clear();
+        let (_, buf) = self.current.take().unwrap();
+        let ghost written = buf@;
+        let shared = crate::trusted::stdlib::share_bytes(buf);
+        let ghost prev_members = self.members@;
+        self.members.push(shared);
+        proof {
+            assert((*shared)@ == written);
+            assert(canonical_payloads(self.members@) =~= canonical_payloads(prev_members).push(written));
+            assert(self.ghost_emitted@ + output@ =~= self.ghost_emitted@);
+        }
+        Ok(())
+    }
+
+    #[verifier::spinoff_prover]
+    fn finish(&mut self, output: &mut Vec<u8>) -> (out: Result<(), Self::Error>)
+    {
+        output.clear();
+        let body = self.encoder.encode_block(&self.members)?;
+        output.extend_from_slice(&body);
+        self.finished = true;
+        #[cfg(verus_keep_ghost)]
+        {
+            self.ghost_emitted = Ghost(body@);
+        }
+        proof {
+            assert(output@ =~= body@);
+            assert(Seq::<u8>::empty() + output@ =~= body@);
+        }
+        Ok(())
     }
 }
 
@@ -1135,7 +1897,7 @@ mod tests {
         }
     }
 
-    fn run_stream<D: StreamDecoder>(
+    fn run_stream_decode<D: StreamDecoder>(
         dec: &mut D,
         body: &[u8],
         in_chunk: usize,
@@ -1164,7 +1926,7 @@ mod tests {
     }
 
     #[test]
-    fn concatenated_streaming_round_trips_every_chunking() {
+    fn concatenated_streaming_encode_decode_and_spans_match_every_chunking() {
         let payloads: Vec<Arc<[u8]>> = vec![
             Arc::from(&b""[..]),
             Arc::from(&b"alpha"[..]),
@@ -1173,14 +1935,63 @@ mod tests {
         ];
         let codec = codec();
         let m = meta(payloads.len());
-        let encoded = codec.encode(&m, &payloads).unwrap();
-        assert_eq!(decode_body(&codec, &m, &encoded).unwrap(), payloads);
 
+        // Stream encode with small chunks and verify every encoder span
+        let mut enc = codec.encoder(&m);
+        let mut encoded = Vec::new();
+        let mut scratch = Vec::new();
+        let mut enc_spans = Vec::new();
+        for p in &payloads {
+            enc.begin_member(p.len() as u64, &mut scratch).unwrap();
+            encoded.extend_from_slice(&scratch);
+            for chunk in p.chunks(3) {
+                enc.write_chunk(chunk, &mut scratch).unwrap();
+                encoded.extend_from_slice(&scratch);
+            }
+            enc.end_member(&mut scratch).unwrap();
+            encoded.extend_from_slice(&scratch);
+            enc_spans.push(enc.last_member_span().unwrap());
+        }
+        enc.finish(&mut scratch).unwrap();
+        encoded.extend_from_slice(&scratch);
+        assert_eq!(encoded, encode_body(&codec, &m, &payloads).unwrap());
+        for (p, &(start, len)) in payloads.iter().zip(&enc_spans) {
+            assert_eq!(&encoded[start as usize..(start + len) as usize], &**p);
+        }
+
+        // Stream decode with arbitrary chunking and verify decoder spans match encoder spans
         for in_chunk in [1, 2, 3, 7, 8, 9, 64] {
             for out_cap in [1, 3, 5, 16, 64] {
                 let mut dec = codec.decoder(&m);
-                let decoded = run_stream(&mut dec, &encoded, in_chunk, out_cap).unwrap();
-                assert_eq!(decoded, payloads, "in={in_chunk}, out={out_cap}");
+                let mut pos = 0;
+                let mut current = Vec::new();
+                let mut members = Vec::new();
+                let mut dec_spans = Vec::new();
+                loop {
+                    let end = (pos + in_chunk).min(encoded.len());
+                    let step = dec
+                        .step(
+                            &encoded[pos..end],
+                            end == encoded.len(),
+                            out_cap,
+                            &mut scratch,
+                        )
+                        .unwrap();
+                    pos += step.consumed;
+                    match step.status {
+                        DecodeStatus::Working | DecodeStatus::NeedInput => {
+                            current.extend_from_slice(&scratch);
+                        }
+                        DecodeStatus::EndMember => {
+                            current.extend_from_slice(&scratch);
+                            members.push(Arc::from(std::mem::take(&mut current)));
+                            dec_spans.push(dec.last_member_span().unwrap());
+                        }
+                        DecodeStatus::Finished => break,
+                    }
+                }
+                assert_eq!(members, payloads, "in={in_chunk}, out={out_cap}");
+                assert_eq!(dec_spans, enc_spans, "spans in={in_chunk}, out={out_cap}");
             }
         }
     }
@@ -1190,26 +2001,31 @@ mod tests {
         let codec = codec();
         let m = meta(2);
         let payloads: Vec<Arc<[u8]>> = vec![Arc::from(&b"hi"[..]), Arc::from(&b"there"[..])];
-        let encoded = codec.encode(&m, &payloads).unwrap();
+        let encoded = encode_body(&codec, &m, &payloads).unwrap();
 
-        // Truncated at every prefix
         for cut in 0..encoded.len() {
             let mut dec = codec.decoder(&m);
             assert!(
-                run_stream(&mut dec, &encoded[..cut], 3, 4).is_err(),
+                run_stream_decode(&mut dec, &encoded[..cut], 3, 4).is_err(),
                 "cut={cut}"
             );
         }
 
-        // Trailing garbage byte
         let mut with_extra = encoded.clone();
         with_extra.push(0x99);
         let mut dec = codec.decoder(&m);
-        assert!(run_stream(&mut dec, &with_extra, 3, 4).is_err());
+        assert!(run_stream_decode(&mut dec, &with_extra, 3, 4).is_err());
     }
 
-    struct SplitBlockDecoder(usize);
-    impl BlockDecoder for SplitBlockDecoder {
+    struct SplitBlockCodec(usize);
+    impl BlockEncoder for SplitBlockCodec {
+        type Error = &'static str;
+        fn encode_block(&mut self, members: &[Arc<[u8]>]) -> Result<Vec<u8>, Self::Error> {
+            let m = meta(self.0);
+            encode_body(&codec(), &m, members)
+        }
+    }
+    impl BlockDecoder for SplitBlockCodec {
         type Error = &'static str;
         fn decode_block(&mut self, body: &[u8]) -> Result<Vec<Arc<[u8]>>, Self::Error> {
             let m = meta(self.0);
@@ -1218,18 +2034,32 @@ mod tests {
     }
 
     #[test]
-    fn buffered_decoder_streams_chunks_losslessly() {
+    fn buffered_encoder_and_decoder_round_trip() {
         let payloads: Vec<Arc<[u8]>> = vec![
             Arc::from(&b""[..]),
             Arc::from(&b"hello world!"[..]),
             Arc::from(&b"z"[..]),
         ];
-        let m = meta(payloads.len());
-        let encoded = codec().encode(&m, &payloads).unwrap();
+        let mut enc = BufferedEncoder::new(SplitBlockCodec(payloads.len()), payloads.len());
+        let mut encoded = Vec::new();
+        let mut scratch = Vec::new();
+        for p in &payloads {
+            enc.begin_member(p.len() as u64, &mut scratch).unwrap();
+            encoded.extend_from_slice(&scratch);
+            for chunk in p.chunks(2) {
+                enc.write_chunk(chunk, &mut scratch).unwrap();
+                encoded.extend_from_slice(&scratch);
+            }
+            enc.end_member(&mut scratch).unwrap();
+            encoded.extend_from_slice(&scratch);
+        }
+        enc.finish(&mut scratch).unwrap();
+        encoded.extend_from_slice(&scratch);
+
         for in_chunk in [1, 4, 32] {
             for out_cap in [1, 3, 16] {
-                let mut dec = BufferedDecoder::new(SplitBlockDecoder(payloads.len()));
-                let decoded = run_stream(&mut dec, &encoded, in_chunk, out_cap).unwrap();
+                let mut dec = BufferedDecoder::new(SplitBlockCodec(payloads.len()));
+                let decoded = run_stream_decode(&mut dec, &encoded, in_chunk, out_cap).unwrap();
                 assert_eq!(decoded, payloads);
             }
         }

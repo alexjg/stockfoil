@@ -11,7 +11,10 @@
 //! - `0x01 | uleb(dict_index) | uleb(value.len) | value` (reference to an earlier key)
 use crate::Assignment;
 use std::collections::HashMap;
-use stockfoil::{BlockDecoder, BufferedDecoder, BundleMeta, Bytes, Codec, FormatId};
+use stockfoil::{
+    BlockDecoder, BlockEncoder, BufferedDecoder, BufferedEncoder, BundleMeta, Bytes, Codec,
+    FormatId,
+};
 
 pub const FORMAT: &str = "stockfoil/mv-register";
 pub const MAX_KEY_BYTES: usize = 1024;
@@ -172,12 +175,25 @@ pub fn decode_assignment(canonical: &[u8]) -> Result<Assignment, &'static str> {
     }
     Ok(assignment)
 }
-pub struct RegisterBlockDecoder {
+pub struct RegisterBlock {
     codec: RegisterCodec,
     member_count: usize,
 }
 
-impl BlockDecoder for RegisterBlockDecoder {
+impl BlockEncoder for RegisterBlock {
+    type Error = &'static str;
+
+    fn encode_block(&mut self, payloads: &[Bytes]) -> Result<Vec<u8>, Self::Error> {
+        let assignments = payloads
+            .iter()
+            .map(|p| decode_assignment(p))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.codec
+            .encode_body(&assignments.iter().collect::<Vec<_>>())
+    }
+}
+
+impl BlockDecoder for RegisterBlock {
     type Error = &'static str;
 
     fn decode_block(&mut self, body: &[u8]) -> Result<Vec<Bytes>, Self::Error> {
@@ -192,22 +208,25 @@ impl BlockDecoder for RegisterBlockDecoder {
 
 impl Codec for RegisterCodec {
     type Error = &'static str;
-    type Decoder = BufferedDecoder<RegisterBlockDecoder>;
+    type Encoder = BufferedEncoder<RegisterBlock>;
+    type Decoder = BufferedDecoder<RegisterBlock>;
 
     fn format(&self) -> &FormatId {
         &self.format
     }
 
-    fn encode(&self, _meta: &BundleMeta, payloads: &[Bytes]) -> Result<Vec<u8>, Self::Error> {
-        let assignments = payloads
-            .iter()
-            .map(|p| decode_assignment(p))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.encode_body(&assignments.iter().collect::<Vec<_>>())
+    fn encoder(&self, meta: &BundleMeta) -> Self::Encoder {
+        BufferedEncoder::new(
+            RegisterBlock {
+                codec: self.clone(),
+                member_count: meta.len(),
+            },
+            meta.len(),
+        )
     }
 
     fn decoder(&self, meta: &BundleMeta) -> Self::Decoder {
-        BufferedDecoder::new(RegisterBlockDecoder {
+        BufferedDecoder::new(RegisterBlock {
             codec: self.clone(),
             member_count: meta.len(),
         })

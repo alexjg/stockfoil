@@ -13,6 +13,12 @@ use std::sync::Arc;
 fn codec_bytes_must_authenticate_before_staging() {
     struct WrongBytes(FormatId);
     struct WrongBlock;
+    impl crate::BlockEncoder for WrongBlock {
+        type Error = &'static str;
+        fn encode_block(&mut self, _: &[Bytes]) -> Result<Vec<u8>, Self::Error> {
+            Err("decode-only test codec")
+        }
+    }
     impl crate::BlockDecoder for WrongBlock {
         type Error = &'static str;
         fn decode_block(&mut self, _: &[u8]) -> Result<Vec<Bytes>, Self::Error> {
@@ -22,12 +28,13 @@ fn codec_bytes_must_authenticate_before_staging() {
     }
     impl Codec for WrongBytes {
         type Error = &'static str;
+        type Encoder = crate::BufferedEncoder<WrongBlock>;
         type Decoder = crate::BufferedDecoder<WrongBlock>;
         fn format(&self) -> &FormatId {
             &self.0
         }
-        fn encode(&self, _: &crate::BundleMeta, _: &[Bytes]) -> Result<Vec<u8>, Self::Error> {
-            Err("decode-only test codec")
+        fn encoder(&self, meta: &crate::BundleMeta) -> Self::Encoder {
+            crate::BufferedEncoder::new(WrongBlock, meta.len())
         }
         fn decoder(&self, _: &crate::BundleMeta) -> Self::Decoder {
             crate::BufferedDecoder::new(WrongBlock)
@@ -89,7 +96,7 @@ fn failed_parked_placement_does_not_hide_successful_receipts_or_leak_staging() {
         }],
     };
     let mut bad = crate::wire::encode_header(&meta, &format);
-    bad.extend(sender.codec().encode(&meta, &[payload]).unwrap());
+    bad.extend(crate::encode_body(sender.codec(), &meta, &[payload]).unwrap());
     let mut receiver = Document::new(Concatenated::new(format), Author::from(&key));
     assert_eq!(
         receiver.receive(&bad).unwrap(),
@@ -285,10 +292,12 @@ fn misplaced_parked_fragments_sharing_an_item_id_cannot_corrupt_or_evict_valid_p
     };
     let mut fake_two = crate::wire::encode_header(&fake_two_meta, &format);
     fake_two.extend(
-        sender
-            .codec()
-            .encode(&fake_two_meta, &[left_bytes.clone(), head_bytes.clone()])
-            .unwrap(),
+        crate::encode_body(
+            sender.codec(),
+            &fake_two_meta,
+            &[left_bytes.clone(), head_bytes.clone()],
+        )
+        .unwrap(),
     );
 
     // Byte-verified 1-member item with the exact same ItemId.
@@ -306,10 +315,12 @@ fn misplaced_parked_fragments_sharing_an_item_id_cannot_corrupt_or_evict_valid_p
     };
     let mut fake_one = crate::wire::encode_header(&fake_one_meta, &format);
     fake_one.extend(
-        sender
-            .codec()
-            .encode(&fake_one_meta, std::slice::from_ref(&head_bytes))
-            .unwrap(),
+        crate::encode_body(
+            sender.codec(),
+            &fake_one_meta,
+            std::slice::from_ref(&head_bytes),
+        )
+        .unwrap(),
     );
 
     // Case 1 & 2: both fake items and the real fragment parked together.

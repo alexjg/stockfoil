@@ -45,24 +45,50 @@ impl Default for ChunkCodec {
     }
 }
 
+pub struct ChunkEncoder {
+    chunk: usize,
+}
+
+impl StreamEncoder for ChunkEncoder {
+    type Error = &'static str;
+
+    fn begin_member(&mut self, _len: u64, output: &mut Vec<u8>) -> Result<(), Self::Error> {
+        output.clear();
+        Ok(())
+    }
+
+    fn write_chunk(&mut self, chunk: &[u8], output: &mut Vec<u8>) -> Result<(), Self::Error> {
+        output.clear();
+        for part in chunk.chunks(self.chunk.max(1)) {
+            output.extend_from_slice(&(part.len() as u32).to_le_bytes());
+            output.extend_from_slice(part);
+        }
+        Ok(())
+    }
+
+    fn end_member(&mut self, output: &mut Vec<u8>) -> Result<(), Self::Error> {
+        output.clear();
+        output.extend_from_slice(&0u32.to_le_bytes());
+        Ok(())
+    }
+
+    fn finish(&mut self, output: &mut Vec<u8>) -> Result<(), Self::Error> {
+        output.clear();
+        Ok(())
+    }
+}
+
 impl Codec for ChunkCodec {
     type Error = &'static str;
+    type Encoder = ChunkEncoder;
     type Decoder = ChunkDecoder;
 
     fn format(&self) -> &FormatId {
         &self.format
     }
 
-    fn encode(&self, _meta: &BundleMeta, payloads: &[Bytes]) -> Result<Vec<u8>, &'static str> {
-        let mut out = Vec::new();
-        for p in payloads {
-            for chunk in p.chunks(self.chunk.max(1)) {
-                out.extend((chunk.len() as u32).to_le_bytes());
-                out.extend_from_slice(chunk);
-            }
-            out.extend(0u32.to_le_bytes());
-        }
-        Ok(out)
+    fn encoder(&self, _meta: &BundleMeta) -> Self::Encoder {
+        ChunkEncoder { chunk: self.chunk }
     }
 
     fn decoder(&self, meta: &BundleMeta) -> Self::Decoder {

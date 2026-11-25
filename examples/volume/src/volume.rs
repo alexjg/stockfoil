@@ -12,7 +12,7 @@ use stockfoil::{
     Author, CommitHash, ExportCursor, ExportedItem, FormatId, ItemId, Ledger, Next, PayloadId,
     Received, Reply, Request, Signature, WritePermissions,
 };
-use stockfoil::{ConcatenatedDecoder, StreamDecoder};
+use stockfoil::{ConcatenatedDecoder, ConcatenatedEncoder, StreamDecoder, StreamEncoder};
 
 struct Staged {
     ids: Vec<PayloadId>,
@@ -274,17 +274,29 @@ impl Volume {
         self.healthy()?;
         buffers.validate()?;
         output.write_all(&item.header)?;
+        let mut encoder = ConcatenatedEncoder::new(item.members.len());
+        let mut encoded = Vec::with_capacity(buffers.read.len());
         for (_, id) in &item.members {
             let region = self.spool.region(*id)?;
-            output.write_all(&region.len.to_le_bytes())?;
+            encoder
+                .begin_member(region.len, &mut encoded)
+                .map_err(Error::Invalid)?;
+            output.write_all(&encoded)?;
             let mut offset = 0;
             while offset < region.len {
                 let n = (region.len - offset).min(buffers.read.len() as u64) as usize;
                 self.spool.read(region, offset, &mut buffers.read[..n])?;
-                output.write_all(&buffers.read[..n])?;
+                encoder
+                    .write_chunk(&buffers.read[..n], &mut encoded)
+                    .map_err(Error::Invalid)?;
+                output.write_all(&encoded)?;
                 offset += n as u64;
             }
+            encoder.end_member(&mut encoded).map_err(Error::Invalid)?;
+            output.write_all(&encoded)?;
         }
+        encoder.finish(&mut encoded).map_err(Error::Invalid)?;
+        output.write_all(&encoded)?;
         Ok(())
     }
     pub fn receive(&mut self, input: &mut impl Read, buffers: &mut Buffers) -> Result<Received> {

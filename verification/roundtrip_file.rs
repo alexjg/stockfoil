@@ -104,7 +104,7 @@ pub(crate) fn serialize_file(meta: &BundleMeta, members: &[Arc<[u8]>], codec: &C
     let (mut bytes, header_payload_length) = wire_header_encode::encode(meta,format)?;
     let header_end = bytes.len();
     let ghost prefix = bytes@;
-    let body = codec.encode(meta,members).unwrap();
+    let body = Concatenated::encode_members(members);
     bytes.extend_from_slice(&body);
     proof {
         assert(bytes@ =~= prefix+body@);

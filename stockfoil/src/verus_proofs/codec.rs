@@ -300,6 +300,21 @@ pub(super) open spec fn buffered_chunk_valid(decoded: Seq<Arc<[u8]>>, member: us
         && if member < decoded.len() { offset <= (*decoded[member as int])@.len() } else { offset == 0 }
 }
 
+pub open spec fn span_matches_last(consumed: Seq<u8>, completed: Seq<Seq<u8>>, span: Option<(u64, u64)>) -> bool {
+    match span {
+        None => true,
+        Some((start, len)) => {
+            &&& completed.len() > 0
+            &&& (start as int) + (len as int) <= consumed.len()
+            &&& consumed.subrange(start as int, (start as int) + (len as int)) == completed.last()
+        },
+    }
+}
+
+pub open spec fn span_present_for_last(consumed: Seq<u8>, span: Option<(u64, u64)>) -> bool {
+    consumed.len() <= u64::MAX ==> span is Some
+}
+
 /// Shared prefix-slice helper: if `consumed + input == full_body.take(consumed.len() + input.len())`,
 /// then `full_body.skip(consumed.len()).take(input.len()) == input`.
 proof fn prefix_slice_match(consumed: Seq<u8>, input: Seq<u8>, full_body: Seq<u8>)

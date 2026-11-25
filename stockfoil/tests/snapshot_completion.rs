@@ -126,7 +126,7 @@ fn ordinary_export_supplies_bootstrap_missing_from_the_compact_inventory() {
                 .map(|(_, id)| payloads[*id as usize].clone())
                 .collect();
             let mut bytes = exported.encode_header(&format);
-            bytes.extend(codec.encode(&exported.meta, &contents).unwrap());
+            bytes.extend(Concatenated::encode_members(&contents));
             (bytes, missing)
         })
         .collect();
@@ -135,14 +135,9 @@ fn ordinary_export_supplies_bootstrap_missing_from_the_compact_inventory() {
     assert_eq!(earlier.members.len(), 1);
     assert_eq!(earlier.members[0].0, low);
     let mut bootstrap = earlier.encode_header(&format);
-    bootstrap.extend(
-        codec
-            .encode(
-                &earlier.meta,
-                &[payloads[earlier.members[0].1 as usize].clone()],
-            )
-            .unwrap(),
-    );
+    bootstrap.extend(Concatenated::encode_members(&[payloads
+        [earlier.members[0].1 as usize]
+        .clone()]));
 
     // A receiver need not park anything or hold the complete export. Each
     // slot can be encoded, sent, and admitted before requesting the next.
@@ -155,7 +150,7 @@ fn ordinary_export_supplies_bootstrap_missing_from_the_compact_inventory() {
             .map(|(_, id)| payloads[*id as usize].clone())
             .collect();
         let mut bytes = item.encode_header(&format);
-        bytes.extend(codec.encode(&item.meta, &contents).unwrap());
+        bytes.extend(Concatenated::encode_members(&contents));
         let Received::Admitted {
             items: receipts,
             failed,
@@ -331,7 +326,7 @@ fn archived_bootstrap_round_trips_with_its_original_boundary_and_parent_slots() 
             .map(|&(_, id)| payloads[id as usize].clone())
             .collect();
         let mut bytes = item.encode_header(&format);
-        bytes.extend(codec.encode(&item.meta, &contents).unwrap());
+        bytes.extend(Concatenated::encode_members(&contents));
         let Received::Admitted {
             items: receipts,
             failed,
@@ -447,11 +442,9 @@ fn finishing_a_batch_reindexes_its_waiter_and_leaves_unrelated_work_parked() {
             panic!("fixture uses standalone certificates")
         };
         let mut bytes = item.encode_header(&format);
-        bytes.extend(
-            codec
-                .encode(&item.meta, &[payloads[item.members[0].1 as usize].clone()])
-                .unwrap(),
-        );
+        bytes.extend(Concatenated::encode_members(&[payloads
+            [item.members[0].1 as usize]
+            .clone()]));
         files.insert(hash, bytes);
     }
 

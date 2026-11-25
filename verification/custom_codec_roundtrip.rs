@@ -1,10 +1,13 @@
-//! Example of verifying a different streaming body format and composing the
-//! generic C3 theorem. The two codec values need not be the same instance; here
-//! the actual framing tag, not just the FormatId, determines compatibility.
+//! Example of verifying a custom symmetric streaming body format and composing
+//! the generic C3 theorem. The two codec values need not be the same instance;
+//! here the actual framing tag, not just the FormatId, determines compatibility.
 use crate::{
     admission::body::DecodeStatus,
     admission::session::Receipt,
-    codec::{Codec, Concatenated, ConcatenatedDecoder, DecodeStep, StreamDecoder, emitted_is_prefix},
+    codec::{
+        Codec, Concatenated, ConcatenatedDecoder, ConcatenatedEncoder, DecodeStep, StreamDecoder,
+        StreamEncoder, emitted_is_prefix,
+    },
     document::Document,
     document_export_roundtrip::{
         document_round_trip_ready, document_round_trip_result,
@@ -17,7 +20,6 @@ use crate::{
     roundtrip_file::codec_pair,
     wire::header::metadata_agrees,
 };
-use std::sync::Arc;
 use vstd::prelude::*;
 
 verus! {
@@ -25,6 +27,12 @@ verus! {
 pub struct Tagged {
     inner: Concatenated,
     tag: u8,
+}
+
+pub struct TaggedEncoder {
+    inner: ConcatenatedEncoder,
+    tag: u8,
+    wrote_tag: bool,
 }
 
 pub struct TaggedDecoder {
@@ -39,6 +47,107 @@ impl Tagged {
     pub(crate) fn new(format: FormatId, tag: u8) -> (out: Self)
         ensures out.tag_view() == tag, out.lossless(),
     { Self { inner: Concatenated::new(format), tag } }
+}
+
+impl StreamEncoder for TaggedEncoder {
+    type Error = &'static str;
+
+    closed spec fn inv(&self) -> bool {
+        &&& self.inner.inv()
+        &&& (!self.wrote_tag ==> self.inner.emitted().len() == 0 && !self.inner.finished() && self.inner.current_member() is None)
+    }
+
+    closed spec fn expected_members(&self) -> nat { self.inner.expected_members() }
+    closed spec fn completed_members(&self) -> Seq<Seq<u8>> { self.inner.completed_members() }
+    closed spec fn current_member(&self) -> Option<(nat, Seq<u8>)> { self.inner.current_member() }
+
+    closed spec fn emitted(&self) -> Seq<u8> {
+        if self.wrote_tag { seq![self.tag] + self.inner.emitted() } else { Seq::empty() }
+    }
+
+    closed spec fn finished(&self) -> bool { self.inner.finished() }
+
+    closed spec fn targets(&self, meta: &BundleMeta) -> bool { self.inner.targets(meta) }
+
+    closed spec fn produced(&self, meta: &BundleMeta, payloads: Seq<Seq<u8>>, body: Seq<u8>) -> bool {
+        &&& body.len() > 0
+        &&& body[0] == self.tag
+        &&& self.inner.produced(meta, payloads, body.skip(1))
+    }
+
+    #[verifier::spinoff_prover]
+    fn begin_member(&mut self, len: u64, output: &mut Vec<u8>) -> (out: Result<(), Self::Error>) {
+        let mut inner_out = Vec::new();
+        self.inner.begin_member(len, &mut inner_out)?;
+        output.clear();
+        if !self.wrote_tag {
+            output.push(self.tag);
+            self.wrote_tag = true;
+            output.extend_from_slice(&inner_out);
+            proof {
+                assert(output@ =~= seq![self.tag] + inner_out@);
+                assert(Seq::<u8>::empty() + output@ =~= seq![self.tag] + (Seq::<u8>::empty() + inner_out@));
+            }
+        } else {
+            output.extend_from_slice(&inner_out);
+            proof {
+                assert(output@ =~= inner_out@);
+                assert((seq![self.tag] + old(self).inner.emitted()) + inner_out@
+                    =~= seq![self.tag] + (old(self).inner.emitted() + inner_out@));
+            }
+        }
+        Ok(())
+    }
+
+    #[verifier::spinoff_prover]
+    fn write_chunk(&mut self, chunk: &[u8], output: &mut Vec<u8>) -> (out: Result<(), Self::Error>) {
+        self.inner.write_chunk(chunk, output)?;
+        proof {
+            if self.wrote_tag {
+                assert((seq![self.tag] + old(self).inner.emitted()) + output@
+                    =~= seq![self.tag] + (old(self).inner.emitted() + output@));
+            }
+        }
+        Ok(())
+    }
+
+    #[verifier::spinoff_prover]
+    fn end_member(&mut self, output: &mut Vec<u8>) -> (out: Result<(), Self::Error>) {
+        self.inner.end_member(output)?;
+        proof {
+            if self.wrote_tag {
+                assert((seq![self.tag] + old(self).inner.emitted()) + output@
+                    =~= seq![self.tag] + (old(self).inner.emitted() + output@));
+            }
+        }
+        Ok(())
+    }
+
+    #[verifier::spinoff_prover]
+    fn finish(&mut self, output: &mut Vec<u8>) -> (out: Result<(), Self::Error>) {
+        let mut inner_out = Vec::new();
+        self.inner.finish(&mut inner_out)?;
+        output.clear();
+        if !self.wrote_tag {
+            output.push(self.tag);
+            self.wrote_tag = true;
+            output.extend_from_slice(&inner_out);
+            proof {
+                assert(output@ =~= seq![self.tag] + inner_out@);
+                assert(Seq::<u8>::empty() + output@ =~= seq![self.tag] + self.inner.emitted());
+                assert(self.emitted().skip(1) =~= self.inner.emitted());
+            }
+        } else {
+            output.extend_from_slice(&inner_out);
+            proof {
+                assert(output@ =~= inner_out@);
+                assert((seq![self.tag] + old(self).inner.emitted()) + inner_out@
+                    =~= seq![self.tag] + self.inner.emitted());
+                assert(self.emitted().skip(1) =~= self.inner.emitted());
+            }
+        }
+        Ok(())
+    }
 }
 
 impl StreamDecoder for TaggedDecoder {
@@ -177,6 +286,7 @@ impl StreamDecoder for TaggedDecoder {
 
 impl Codec for Tagged {
     type Error = &'static str;
+    type Encoder = TaggedEncoder;
     type Decoder = TaggedDecoder;
 
     open spec fn lossless(&self) -> bool { true }
@@ -189,12 +299,21 @@ impl Codec for Tagged {
 
     fn format(&self) -> &FormatId { self.inner.format() }
 
-    fn encode(&self, meta: &BundleMeta, members: &[Arc<[u8]>]) -> Result<Vec<u8>,Self::Error> {
-        let inner = self.inner.encode(meta,members).unwrap();
-        let mut body = vec![self.tag];
-        body.extend_from_slice(&inner);
-        assert(body@.skip(1) =~= inner@);
-        Ok(body)
+    fn encoder(&self, meta: &BundleMeta) -> (out: Self::Encoder) {
+        let inner = self.inner.encoder(meta);
+        let out = TaggedEncoder {
+            inner,
+            tag: self.tag,
+            wrote_tag: false,
+        };
+        proof {
+            assert forall|payloads: Seq<Seq<u8>>, body: Seq<u8>|
+                #[trigger] out.produced(meta, payloads, body)
+                implies self.encodes(meta, payloads, body) by {
+                assert(self.inner.encodes(meta, payloads, body.skip(1)));
+            }
+        }
+        out
     }
 
     fn decoder(&self, meta: &BundleMeta) -> (out: Self::Decoder) {

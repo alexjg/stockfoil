@@ -384,18 +384,20 @@
 //! [`CommitHash`].
 //!
 //! When exporting an item (whether a 1-commit standalone item or an $N$-commit
-//! fragment), `stockfoil` passes the [`BundleMeta`] and the slice of $N$ canonical
-//! payloads to [`Codec::encode`], which produces the item's body bytes. When
-//! receiving an item, `stockfoil` parses the header into [`BundleMeta`] and opens
-//! a streaming [`StreamDecoder`] via [`Codec::decoder`] that emits the $N$
-//! canonical payloads in bounded chunks.
+//! fragment), `stockfoil` opens a streaming [`StreamEncoder`] via [`Codec::encoder`]
+//! to pack the $N$ canonical payloads into body bytes. When receiving an item,
+//! `stockfoil` parses the header into [`BundleMeta`] and opens a streaming
+//! [`StreamDecoder`] via [`Codec::decoder`] that emits the $N$ canonical payloads
+//! in bounded chunks.
 //!
 //! Formats that compress across all $N$ commits at once (such as a shared key
-//! table or columnar block) can implement the whole-body [`BlockDecoder`] trait
-//! and wrap it in [`BufferedDecoder`], while streaming formats (like the built-in
-//! [`Concatenated`] / [`ConcatenatedDecoder`]) implement [`StreamDecoder`] directly
-//! in $O(1)$ memory—usable identically with [`Document`], [`Replica`], and
-//! out-of-core [`Ledger`] / [`Admission`] hosts.
+//! table or columnar block) can implement the whole-body [`BlockEncoder`] /
+//! [`BlockDecoder`] traits and wrap them in [`BufferedEncoder`] /
+//! [`BufferedDecoder`], while streaming formats (like the built-in
+//! [`Concatenated`] / [`ConcatenatedEncoder`] / [`ConcatenatedDecoder`])
+//! implement [`StreamEncoder`] / [`StreamDecoder`] directly in $O(1)$
+//! memory—usable identically with [`Document`], [`Replica`], and out-of-core
+//! [`Ledger`] / [`Admission`] hosts.
 //!
 //! > **The lossless round-trip rule:** decoding an encoded body must emit the
 //! > exact, byte-for-byte canonical payload for each of the $N$ members in
@@ -403,22 +405,57 @@
 //!
 //! For example, if each commit's canonical payload is `"key=value"`, a custom
 //! [`Codec`] can deduplicate repeated keys across all $N$ members of a fragment
-//! into a shared string table at the front of the bundle body, and adapt its
-//! whole-body decoder with [`BufferedDecoder`]:
+//! into a shared string table at the front of the bundle body, adapting its
+//! whole-body encoder/decoder with [`BufferedEncoder`] and [`BufferedDecoder`]:
 //!
 //! ```rust
 //! use std::collections::BTreeSet;
-//! use stockfoil::{BlockDecoder, BufferedDecoder, BundleMeta, Bytes, Codec, FormatId};
+//! use stockfoil::{
+//!     BlockDecoder, BlockEncoder, BufferedDecoder, BufferedEncoder, BundleMeta, Bytes, Codec,
+//!     FormatId,
+//! };
 //!
 //! struct KeyTableCodec {
 //!     format: FormatId,
 //! }
 //!
-//! struct KeyTableDecoder {
+//! struct KeyTableBlock {
 //!     member_count: usize,
 //! }
 //!
-//! impl BlockDecoder for KeyTableDecoder {
+//! impl BlockEncoder for KeyTableBlock {
+//!     type Error = &'static str;
+//!
+//!     fn encode_block(&mut self, members: &[Bytes]) -> Result<Vec<u8>, Self::Error> {
+//!         // Parse each member's canonical "key=value" bytes and collect unique keys.
+//!         let mut parsed = Vec::with_capacity(members.len());
+//!         let mut keys = BTreeSet::new();
+//!         for member in members {
+//!             let s = std::str::from_utf8(member).map_err(|_| "invalid utf-8")?;
+//!             let (k, v) = s.split_once('=').ok_or("missing '='")?;
+//!             keys.insert(k);
+//!             parsed.push((k, v.as_bytes()));
+//!         }
+//!         let keys: Vec<&str> = keys.into_iter().collect();
+//!
+//!         // Write the deduplicated key table, then each member as (key_index, value).
+//!         let mut body = Vec::new();
+//!         body.extend((keys.len() as u32).to_le_bytes());
+//!         for k in &keys {
+//!             body.extend((k.len() as u32).to_le_bytes());
+//!             body.extend_from_slice(k.as_bytes());
+//!         }
+//!         for (k, v) in parsed {
+//!             let key_idx = keys.binary_search(&k).unwrap() as u32;
+//!             body.extend(key_idx.to_le_bytes());
+//!             body.extend((v.len() as u32).to_le_bytes());
+//!             body.extend_from_slice(v);
+//!         }
+//!         Ok(body)
+//!     }
+//! }
+//!
+//! impl BlockDecoder for KeyTableBlock {
 //!     type Error = &'static str;
 //!
 //!     fn decode_block(&mut self, mut body: &[u8]) -> Result<Vec<Bytes>, Self::Error> {
@@ -458,44 +495,19 @@
 //!
 //! impl Codec for KeyTableCodec {
 //!     type Error = &'static str;
-//!     type Decoder = BufferedDecoder<KeyTableDecoder>;
+//!     type Encoder = BufferedEncoder<KeyTableBlock>;
+//!     type Decoder = BufferedDecoder<KeyTableBlock>;
 //!
 //!     fn format(&self) -> &FormatId {
 //!         &self.format
 //!     }
 //!
-//!     fn encode(&self, _meta: &BundleMeta, members: &[Bytes]) -> Result<Vec<u8>, Self::Error> {
-//!         // Parse each member's canonical "key=value" bytes and collect unique keys.
-//!         let mut parsed = Vec::with_capacity(members.len());
-//!         let mut keys = BTreeSet::new();
-//!         for member in members {
-//!             let s = std::str::from_utf8(member).map_err(|_| "invalid utf-8")?;
-//!             let (k, v) = s.split_once('=').ok_or("missing '='")?;
-//!             keys.insert(k);
-//!             parsed.push((k, v.as_bytes()));
-//!         }
-//!         let keys: Vec<&str> = keys.into_iter().collect();
-//!
-//!         // Write the deduplicated key table, then each member as (key_index, value).
-//!         let mut body = Vec::new();
-//!         body.extend((keys.len() as u32).to_le_bytes());
-//!         for k in &keys {
-//!             body.extend((k.len() as u32).to_le_bytes());
-//!             body.extend_from_slice(k.as_bytes());
-//!         }
-//!         for (k, v) in parsed {
-//!             let key_idx = keys.binary_search(&k).unwrap() as u32;
-//!             body.extend(key_idx.to_le_bytes());
-//!             body.extend((v.len() as u32).to_le_bytes());
-//!             body.extend_from_slice(v);
-//!         }
-//!         Ok(body)
+//!     fn encoder(&self, meta: &BundleMeta) -> Self::Encoder {
+//!         BufferedEncoder::new(KeyTableBlock { member_count: meta.len() }, meta.len())
 //!     }
 //!
 //!     fn decoder(&self, meta: &BundleMeta) -> Self::Decoder {
-//!         BufferedDecoder::new(KeyTableDecoder {
-//!             member_count: meta.len(),
-//!         })
+//!         BufferedDecoder::new(KeyTableBlock { member_count: meta.len() })
 //!     }
 //! }
 //! ```
@@ -810,8 +822,9 @@ pub mod sedimentree;
 pub type Bytes = std::sync::Arc<[u8]>;
 
 pub use codec::{
-    BlockDecoder, BufferedDecoder, Codec, Concatenated, ConcatenatedDecoder, DecodeStep,
-    StreamDecoder, decode_body,
+    BlockDecoder, BlockEncoder, BufferedDecoder, BufferedEncoder, Codec, Concatenated,
+    ConcatenatedDecoder, ConcatenatedEncoder, DecodeStep, StreamDecoder, StreamEncoder,
+    decode_body, encode_body,
 };
 pub use document::{Document, Export};
 pub use drive_error::DriveError;
