@@ -7,9 +7,6 @@ use verus_builtin_macros::verus;
 #[allow(unused_imports)]
 use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
-#[cfg(feature = "fuzzing")]
-pub use crate::admission::signature_rows::Evidence;
-#[cfg(not(feature = "fuzzing"))]
 pub(crate) use crate::admission::signature_rows::Evidence;
 #[cfg(not(verus_keep_ghost))]
 pub(crate) use crate::history::publication::depth;
@@ -69,9 +66,6 @@ pub struct BundleMeta {
     pub id: ItemId,
     /// Ancestors-first member structure.
     pub members: Vec<MemberShape>,
-    #[cfg(feature = "fuzzing")]
-    pub evidence: Vec<Evidence>,
-    #[cfg(not(feature = "fuzzing"))]
     pub(crate) evidence: Vec<Evidence>,
 }
 

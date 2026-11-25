@@ -154,10 +154,6 @@
           exec ./scripts/ci/test-rust
         '';
 
-        ci-test-fuzz = mk-ci-command "ci-test-fuzz" ([ rust-toolchain ] ++ native-ci-inputs) ''
-          exec ./scripts/ci/test-fuzz
-        '';
-
         ci-test-js = mk-ci-command "ci-test-js" wasm-ci-inputs ''
           exec ./scripts/ci/test-js
         '';
@@ -167,14 +163,12 @@
           ci-lint
           ci-docs
           ci-test-rust
-          ci-test-fuzz
           ci-test-js
         ] ''
           ci-fmt
           ci-lint
           ci-docs
           ci-test-rust
-          ci-test-fuzz
           ci-test-js
         '';
 
@@ -185,7 +179,6 @@
             ci-lint
             ci-docs
             ci-test-rust
-            ci-test-fuzz
             ci-test-js
             ;
         };

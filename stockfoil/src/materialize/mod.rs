@@ -18,6 +18,6 @@ pub(crate) use core::{binding_known, binding_references, heads_known};
 pub use feedback::{Applied, Rejection};
 pub use materializer::{Materializer, Step};
 pub use progress::Progress;
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 pub use view::MaterializationCursor;
 pub use view::ViewPoint;

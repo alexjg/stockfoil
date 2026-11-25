@@ -5,4 +5,3 @@ THIS_SCRIPT="$( cd -- "$(dirname "$0")" >/dev/null 2>&1 ; pwd -P )"
 cd "$THIS_SCRIPT/../.."
 
 cargo fmt --all -- --check
-cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check

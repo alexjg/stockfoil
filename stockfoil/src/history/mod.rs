@@ -21,12 +21,12 @@ pub(crate) use publish::*;
 pub(crate) use walk::*;
 
 pub use crate::admission::Receipt;
-#[cfg(all(not(verus_keep_ghost), any(test, feature = "fuzzing")))]
+#[cfg(test)]
 pub use crate::materialize::MaterializationCursor;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::materialize::{Checkpoint, Follow, ViewPoint};
 pub use crate::write_permissions::WritePermissions;
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 pub use change_plan::{Batch, Change, Changes};
 pub(crate) use clock::NodeIdx;
 #[cfg(not(verus_keep_ghost))]
@@ -37,7 +37,7 @@ pub use core::{Ancestry, History};
 #[cfg(not(verus_keep_ghost))]
 pub use core::{CommitInfo, Heads};
 pub(crate) use data::{Certificate, Key, SignatureEvidence};
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 pub use events::Vis;
 pub use export_cursor::ExportCursor;
 pub use export_item::ExportItem;

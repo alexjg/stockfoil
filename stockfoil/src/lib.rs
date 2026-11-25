@@ -810,9 +810,6 @@ mod meta;
 mod queue;
 mod signature;
 mod trusted;
-#[cfg(feature = "fuzzing")]
-pub mod wire;
-#[cfg(not(feature = "fuzzing"))]
 pub(crate) mod wire;
 mod write_permission;
 mod write_permissions;
@@ -829,19 +826,8 @@ pub use history::{
     ExportPlan, Follow, Heads, History, PayloadCheck, Prepared, Receipt, ViewPoint,
     WritePermissions,
 };
-// Raw traversal machinery is internal; the fuzz harness still exercises it
-// directly against its independent model.
-#[cfg(feature = "fuzzing")]
-pub use admission::signature_rows::Evidence;
-#[cfg(all(test, not(feature = "fuzzing")))]
-pub(crate) use history::MaterializationCursor;
-#[cfg(all(test, not(feature = "fuzzing")))]
-pub(crate) use history::Vis;
-#[cfg(feature = "fuzzing")]
-#[doc(hidden)]
-pub use history::{Batch as ChangeBatch, Change, Changes, MaterializationCursor, Vis};
-#[cfg(all(test, not(feature = "fuzzing")))]
-pub(crate) use history::{Batch as ChangeBatch, Changes};
+#[cfg(test)]
+pub(crate) use history::{Batch as ChangeBatch, Changes, MaterializationCursor, Vis};
 pub use meta::{
     BundleMeta, FormatId, FragmentRange, ItemId, Limits, MemberShape, ParentRef, PayloadId,
 };

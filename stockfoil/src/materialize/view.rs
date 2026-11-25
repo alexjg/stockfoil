@@ -310,7 +310,7 @@ pub(crate) fn view(
     ViewPoint::from_parts(history.heads(heads).collect(), permissions.clone())
 }
 
-#[cfg(all(not(verus_keep_ghost), any(test, feature = "fuzzing")))]
+#[cfg(test)]
 pub(crate) fn plan_changes(
     history: &crate::history::History,
     cursor: &MaterializationCursor,

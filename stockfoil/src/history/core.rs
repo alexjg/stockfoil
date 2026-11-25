@@ -538,9 +538,9 @@ pub enum Heads {
     Admitted,
 }
 
-#[cfg(all(not(verus_keep_ghost), any(test, feature = "fuzzing")))]
+#[cfg(test)]
 use crate::history::change_plan::{Batch, Change, Changes};
-#[cfg(all(not(verus_keep_ghost), any(test, feature = "fuzzing")))]
+#[cfg(test)]
 use crate::materialize::MaterializationCursor;
 #[cfg(not(verus_keep_ghost))]
 use crate::{DecodeItem, Next, PayloadCheck};
@@ -658,7 +658,7 @@ impl History {
     /// independent of delivery order and batching. All heads named by the
     /// cursor and target must be delivered; this is checked before any record
     /// is produced.
-    #[cfg(all(test, not(feature = "fuzzing")))]
+    #[cfg(test)]
     pub(crate) fn changes(
         &self,
         cursor: &MaterializationCursor,
@@ -667,32 +667,9 @@ impl History {
         crate::materialize::view::plan_changes(self, cursor, target)
     }
 
-    /// Raw traversal entry point for the independent fuzz model only.
-    #[cfg(feature = "fuzzing")]
-    #[doc(hidden)]
-    pub fn changes(
-        &self,
-        cursor: &MaterializationCursor,
-        target: &ViewPoint,
-    ) -> Result<Changes, Error> {
-        crate::materialize::view::plan_changes(self, cursor, target)
-    }
-
     /// Append up to `max` records to `out`.
-    #[cfg(all(test, not(feature = "fuzzing")))]
+    #[cfg(test)]
     pub(crate) fn next_changes(
-        &self,
-        changes: &mut Changes,
-        out: &mut Vec<Change>,
-        max: usize,
-    ) -> Result<Batch, Error> {
-        crate::history::change_plan::emit_next_changes(self, changes, out, max)
-    }
-
-    /// Raw traversal entry point for the independent fuzz model only.
-    #[cfg(feature = "fuzzing")]
-    #[doc(hidden)]
-    pub fn next_changes(
         &self,
         changes: &mut Changes,
         out: &mut Vec<Change>,

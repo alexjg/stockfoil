@@ -61,7 +61,6 @@ cargo +1.99.1 test --workspace --locked
 cargo +1.99.1 check --workspace --all-features --all-targets --locked
 ./scripts/ci/test-package
 ./scripts/ci/docs
-./scripts/ci/test-fuzz
 cargo +1.99.1 fmt --all -- --check
 git diff --check
 ```
@@ -71,7 +70,3 @@ full suite with the enumerated contracts. The subset overlaps the full suite.
 For focused proof iteration, pass `--verify-only-module <module>` to Verus
 with the same full-suite options and the dependency arguments printed by
 `python3 verification/blake3_args.py`.
-
-The mutation catalog is still available in
-[`check_mutations.py`](check_mutations.py) for targeted diagnostics, outside the
-[routine CI gate](PLAN.md#1-replace-the-exhaustive-mutation-gate-done).

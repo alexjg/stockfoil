@@ -308,8 +308,6 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo doc -p stockfoil --no-deps --open
 cargo bench -p stockfoil --bench history
-cargo check --manifest-path fuzz/Cargo.toml --bins
-cargo test --manifest-path fuzz/Cargo.toml --lib
 ./scripts/ci/test-package
 ```
 

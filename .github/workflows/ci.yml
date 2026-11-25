@@ -52,14 +52,6 @@ jobs:
       - uses: cachix/install-nix-action@v31
       - run: nix run .#ci-test-rust
 
-  test-fuzz:
-    name: Fuzz harness & model tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
-      - run: nix run .#ci-test-fuzz
-
   test-js:
     name: JavaScript & Wasm tests
     runs-on: ubuntu-latest

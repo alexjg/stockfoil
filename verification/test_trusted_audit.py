@@ -1466,11 +1466,12 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_bypassed_materialization_planner_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/view.rs'
+        path = self.root / 'stockfoil/src/history/walk/change_plan.rs'
         source = path.read_text()
-        self.assertIn('crate::history::change_plan::plan_changes_at(', source)
-        path.write_text(source.replace('crate::history::change_plan::plan_changes_at(', 'crate::unchecked::plan_changes_at('))
-        with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
+        anchor = 'pub(crate) fn plan_changes_at('
+        self.assertIn(anchor, source)
+        path.write_text(source.replace(anchor, '#[verifier::external_body]\n' + anchor))
+        with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
             audit(self.root)
     def test_replaced_view_types_are_rejected(self):
         path = self.root / 'stockfoil/src/materialize/mod.rs'
@@ -1480,11 +1481,12 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_bypassed_materialization_emitter_is_rejected(self):
-        path = self.root / 'stockfoil/src/history/core.rs'
+        path = self.root / 'stockfoil/src/history/walk/change_plan.rs'
         source = path.read_text()
-        self.assertIn('crate::history::change_plan::emit_next_changes(', source)
-        path.write_text(source.replace('crate::history::change_plan::emit_next_changes(', 'crate::unchecked::emit_next_changes('))
-        with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
+        anchor = 'pub(crate) fn emit_next_changes('
+        self.assertIn(anchor, source)
+        path.write_text(source.replace(anchor, '#[verifier::external_body]\n' + anchor))
+        with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
             audit(self.root)
     def test_unchecked_public_completion_is_rejected(self):
         for rel, anchor in [

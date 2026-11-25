@@ -23,9 +23,9 @@ no production caller establishes. Test observable results on both a normal
 path and representative rejected or deferred inputs. Use existing regression
 fixtures where they already cover the boundary.
 
-Keep the [mutation harness](check_mutations.py) for targeted diagnostics when a
-specific proof or check looks too weak. Don't require a sweep or a sample for
-every change, and don't add catalog entries just to meet a quota.
+The standalone mutation catalog (`check_mutations.py`) and fuzz crate (`fuzz/`)
+have been retired now that the Verus proofs, concrete witness examples, and
+trust-audit self-tests cover the specification and public API boundaries.
 
 ## 2. Verify the Ledger admission adapter
 
