@@ -1,6 +1,5 @@
 use crate::{BLOCK_BYTES, Buffers, Error, FORMAT, Result, Spool, reply, sync_dir};
 use ed25519_dalek::{Signer as _, SigningKey};
-use rusqlite::params;
 use std::{
     collections::HashMap,
     fs::{File, OpenOptions},
@@ -9,10 +8,10 @@ use std::{
     path::{Path, PathBuf},
 };
 use stockfoil::{
-    Author, CommitHash, ExportCursor, ExportedItem, FormatId, ItemId, Ledger, Next, PayloadId,
-    Received, Reply, Request, Signature, WritePermissions,
+    Author, CommitHash, ConcatenatedDecoder, ConcatenatedEncoder, DecodeStatus, ExportCursor,
+    ExportedItem, FormatId, ItemId, Ledger, Next, PayloadId, Received, Reply, Request, Signature,
+    StreamDecoder, StreamEncoder, WritePermissions,
 };
-use stockfoil::{ConcatenatedDecoder, ConcatenatedEncoder, StreamDecoder, StreamEncoder};
 
 struct Staged {
     ids: Vec<PayloadId>,
@@ -20,7 +19,8 @@ struct Staged {
 }
 
 /// One exclusively owned durable replica. The archive is transport-neutral;
-/// all wire bytes and canonical members are streamed, including on restart.
+/// all wire bytes and canonical members are streamed directly from archived
+/// wire items under `items/`, with no separate payload spool file on disk.
 /// Failed mutation/persistence poisons this handle: drop and reopen it.
 pub struct Volume {
     dir: PathBuf,
@@ -32,6 +32,7 @@ pub struct Volume {
     saved: ExportCursor,
     poisoned: bool,
 }
+
 impl Volume {
     pub fn open(
         dir: impl AsRef<Path>,
@@ -41,6 +42,7 @@ impl Volume {
     ) -> Result<Self> {
         Self::open_with_capacity(dir, key, blocks, 1024, buffers)
     }
+
     pub fn open_with_capacity(
         dir: impl AsRef<Path>,
         key: SigningKey,
@@ -55,7 +57,9 @@ impl Volume {
         let dir = dir.as_ref().to_owned();
         std::fs::create_dir_all(dir.join("items"))?;
         let spool = Spool::open(&dir)?;
-        spool.catalog.execute_batch("CREATE TABLE IF NOT EXISTS volume(id INTEGER PRIMARY KEY CHECK(id=0), blocks INTEGER NOT NULL)")?;
+        spool.catalog.execute_batch(
+            "CREATE TABLE IF NOT EXISTS volume(id INTEGER PRIMARY KEY CHECK(id=0), blocks INTEGER NOT NULL)",
+        )?;
         spool
             .catalog
             .execute("INSERT OR IGNORE INTO volume VALUES(0,?1)", [blocks])?;
@@ -100,7 +104,10 @@ impl Volume {
                         .spool
                         .cached(name)?
                         .ok_or(Error::Invalid("missing archive cache"))?;
-                    let op = this.verify(&file, Some(&ids), buffers)?;
+                    let (op, spans) = this.verify_spans(&file, buffers)?;
+                    if spans.len() != ids.len() {
+                        return Err(Error::Invalid("cached member count"));
+                    }
                     this.place(op, ids)?;
                 }
             }
@@ -115,6 +122,7 @@ impl Volume {
         }
         Ok(this)
     }
+
     pub fn ledger(&self) -> &Ledger {
         &self.ledger
     }
@@ -134,11 +142,13 @@ impl Volume {
             Ok(())
         }
     }
+
     pub fn set_permissions(&mut self, permissions: WritePermissions) -> Result<()> {
         self.healthy()?;
         self.ledger.set_permissions(permissions);
         Ok(())
     }
+
     fn full_cursor(&self) -> Result<ExportCursor> {
         let mut plan = self.ledger.export(&ExportCursor::new());
         for i in 0..plan.len() {
@@ -146,6 +156,7 @@ impl Volume {
         }
         Ok(plan.cursor())
     }
+
     /// Feed increasing indices, then exactly count complete blocks, without
     /// building a canonical payload in memory. Extra input is left unread.
     pub fn write(
@@ -163,11 +174,11 @@ impl Volume {
             return Err(Error::Invalid("invalid local block indices"));
         }
         let mut builder = self.ledger.begin_commit(parents)?;
-        let mut staging = self.spool.begin();
+        let mut staging = self.spool.begin_local()?;
         let result = (|| {
             let mut put = |bytes: &[u8]| -> Result<()> {
                 builder.update(bytes);
-                self.spool.append(&mut staging, bytes)
+                self.spool.append_local(&mut staging, bytes)
             };
             put(&(indices.len() as u64).to_le_bytes())?;
             for b in indices {
@@ -180,7 +191,7 @@ impl Volume {
                 put(&buffers.read[..n])?;
                 left -= n as u64;
             }
-            let id = self.spool.finish(staging)?;
+            let id = self.spool.finish_local(staging)?;
             self.publish(builder.finish(), id, buffers)
         })();
         if result.is_err() {
@@ -188,6 +199,7 @@ impl Volume {
         }
         result
     }
+
     /// Used to demonstrate application rejection of authenticated malformed data.
     pub fn commit_raw(
         &mut self,
@@ -198,7 +210,7 @@ impl Volume {
         self.healthy()?;
         buffers.validate()?;
         let mut builder = self.ledger.begin_commit(parents)?;
-        let mut staging = self.spool.begin();
+        let mut staging = self.spool.begin_local()?;
         let result = (|| {
             loop {
                 let n = input.read(&mut buffers.read)?;
@@ -206,9 +218,9 @@ impl Volume {
                     break;
                 }
                 builder.update(&buffers.read[..n]);
-                self.spool.append(&mut staging, &buffers.read[..n])?;
+                self.spool.append_local(&mut staging, &buffers.read[..n])?;
             }
-            let id = self.spool.finish(staging)?;
+            let id = self.spool.finish_local(staging)?;
             self.publish(builder.finish(), id, buffers)
         })();
         if result.is_err() {
@@ -216,14 +228,14 @@ impl Volume {
         }
         result
     }
+
     fn publish(
         &mut self,
         prepared: stockfoil::Prepared,
-        id: PayloadId,
+        local_id: PayloadId,
         buffers: &mut Buffers,
     ) -> Result<CommitHash> {
-        self.spool.sync()?;
-        let draft = self.ledger.commit(prepared, id)?;
+        let draft = self.ledger.commit(prepared, local_id)?;
         let signature = Signature::from(self.key.sign(draft.signing_bytes()).to_bytes());
         let staged = &self.staged;
         let signed = self.ledger.attach_signature(
@@ -248,34 +260,54 @@ impl Volume {
                 .read(true)
                 .write(true)
                 .open(&temporary)?;
-            self.export_item(&description, &mut file, buffers)?;
+            let spans = self.export_item_with_spans(&description, &mut file, buffers)?;
             let key = digest(&mut file, &mut buffers.read)?;
-            self.archive(
-                &temporary,
-                &key,
-                &description.id,
-                &description
-                    .members
-                    .iter()
-                    .map(|(_, id)| *id)
-                    .collect::<Vec<_>>(),
-            )?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temporary, self.dir.join("items").join(&key))?;
+            sync_dir(&self.dir.join("items"))?;
+
+            // Re-point the transient local PayloadId directly into this archived item.
+            for (idx, &(_, member_id)) in description.members.iter().enumerate() {
+                if member_id == local_id {
+                    let (offset, len) = spans[idx];
+                    self.spool.repoint_local(local_id, &key, offset, len)?;
+                }
+            }
+
+            let member_ids: Vec<PayloadId> =
+                description.members.iter().map(|(_, id)| *id).collect();
+            self.archive_catalog(&key, &description.id, &member_ids)?;
             plan.acknowledge(i)?;
         }
+        self.spool.discard_local(local_id);
         self.saved = plan.cursor();
         Ok(draft.hash)
     }
+
     pub fn export_item(
         &self,
         item: &ExportedItem,
         output: &mut impl Write,
         buffers: &mut Buffers,
     ) -> Result<()> {
+        let _ = self.export_item_with_spans(item, output, buffers)?;
+        Ok(())
+    }
+
+    fn export_item_with_spans(
+        &self,
+        item: &ExportedItem,
+        output: &mut impl Write,
+        buffers: &mut Buffers,
+    ) -> Result<Vec<(u64, u64)>> {
         self.healthy()?;
         buffers.validate()?;
         output.write_all(&item.header)?;
+        let body_offset = item.header.len() as u64;
         let mut encoder = ConcatenatedEncoder::new(item.members.len());
         let mut encoded = Vec::with_capacity(buffers.read.len());
+        let mut spans = Vec::with_capacity(item.members.len());
         for (_, id) in &item.members {
             let region = self.spool.region(*id)?;
             encoder
@@ -294,11 +326,19 @@ impl Volume {
             }
             encoder.end_member(&mut encoded).map_err(Error::Invalid)?;
             output.write_all(&encoded)?;
+            let (body_start, len) = encoder
+                .last_member_span()
+                .ok_or(Error::Invalid("missing encoded member span"))?;
+            let file_offset = body_offset
+                .checked_add(body_start)
+                .ok_or(Error::Invalid("wire item offset overflow"))?;
+            spans.push((file_offset, len));
         }
         encoder.finish(&mut encoded).map_err(Error::Invalid)?;
         output.write_all(&encoded)?;
-        Ok(())
+        Ok(spans)
     }
+
     pub fn receive(&mut self, input: &mut impl Read, buffers: &mut Buffers) -> Result<Received> {
         self.healthy()?;
         buffers.validate()?;
@@ -321,10 +361,26 @@ impl Volume {
             }
             let key = hasher.finalize().to_hex().to_string();
             let cached = self.spool.cached(&key)?;
-            let (op, ids) = self.verify_with_ids(&file, cached.as_deref(), buffers)?;
+            let (op, spans) = self.verify_spans(&file, buffers)?;
             let id = op.meta().unwrap().id.clone();
+
+            let ids = if let Some(cached_ids) = cached {
+                if cached_ids.len() != spans.len() {
+                    return Err(Error::Invalid("cached member count"));
+                }
+                drop(file);
+                let _ = std::fs::remove_file(&temporary);
+                cached_ids
+            } else {
+                file.sync_all()?;
+                drop(file);
+                std::fs::rename(&temporary, self.dir.join("items").join(&key))?;
+                sync_dir(&self.dir.join("items"))?;
+                self.spool.register_item_spans(&key, &spans)?
+            };
+
             let outcome = self.place(op, ids.clone())?;
-            self.archive(&temporary, &key, &id, &ids)?;
+            self.archive_catalog(&key, &id, &ids)?;
             self.saved = self.full_cursor()?;
             Ok(outcome)
         })();
@@ -333,27 +389,22 @@ impl Volume {
         }
         result
     }
-    fn verify(
+
+    /// Stream-verify an archived or incoming wire item and return its exact
+    /// file-relative `(offset, len)` member spans directly from
+    /// [`stockfoil::Admission::body_offset`] and
+    /// [`ConcatenatedDecoder::last_member_span`] — zero payload spooling.
+    fn verify_spans(
         &mut self,
         file: &File,
-        ids: Option<&[PayloadId]>,
         buffers: &mut Buffers,
-    ) -> Result<stockfoil::Admission> {
-        Ok(self.verify_with_ids(file, ids, buffers)?.0)
-    }
-    fn verify_with_ids(
-        &mut self,
-        file: &File,
-        cached: Option<&[PayloadId]>,
-        buffers: &mut Buffers,
-    ) -> Result<(stockfoil::Admission, Vec<PayloadId>)> {
+    ) -> Result<(stockfoil::Admission, Vec<(u64, u64)>)> {
         let mut options = self.ledger.receive_options();
         options.read_size = buffers.read.len();
         options.decode_capacity = buffers.decode.len().max(buffers.decode.capacity());
         let mut op = self.ledger.begin_receive_with(options)?;
-        let mut decoder = None;
-        let mut staging = None;
-        let mut ids = Vec::new();
+        let mut decoder: Option<ConcatenatedDecoder> = None;
+        let mut spans = Vec::new();
         loop {
             match op.next() {
                 Next::Continue => continue,
@@ -379,17 +430,26 @@ impl Volume {
                         capacity,
                     },
                 ) => {
-                    let decoder =
-                        decoder.get_or_insert_with(|| ConcatenatedDecoder::new(meta.len()));
-                    let step = decoder
+                    let dec = decoder.get_or_insert_with(|| ConcatenatedDecoder::new(meta.len()));
+                    let step = dec
                         .step(input, eof, capacity, &mut buffers.decode)
                         .map_err(Error::Invalid)?;
-                    if cached.is_none() && step.status != stockfoil::DecodeStatus::Finished {
-                        let current = staging.get_or_insert_with(|| self.spool.begin());
-                        self.spool.append(current, &buffers.decode)?;
-                        if step.status == stockfoil::DecodeStatus::EndMember {
-                            ids.push(self.spool.finish(staging.take().unwrap())?);
-                        }
+                    let member_span = if step.status == DecodeStatus::EndMember {
+                        Some(
+                            dec.last_member_span()
+                                .ok_or(Error::Invalid("missing decoded member span"))?,
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some((body_start, len)) = member_span {
+                        let body_offset = op
+                            .body_offset()
+                            .ok_or(Error::Invalid("missing body offset"))?;
+                        let file_offset = body_offset
+                            .checked_add(body_start)
+                            .ok_or(Error::Invalid("wire item offset overflow"))?;
+                        spans.push((file_offset, len));
                     }
                     op.reply(
                         ticket,
@@ -404,14 +464,12 @@ impl Volume {
                 _ => return Err(Error::Invalid("unexpected verification state")),
             }
         }
-        if let Some(cached) = cached {
-            ids = cached.to_vec();
+        if spans.len() != op.members().unwrap().len() {
+            return Err(Error::Invalid("member span count mismatch"));
         }
-        if ids.len() != op.members().unwrap().len() {
-            return Err(Error::Invalid("cached member count"));
-        }
-        Ok((op, ids))
+        Ok((op, spans))
     }
+
     fn place(&mut self, op: stockfoil::Admission, ids: Vec<PayloadId>) -> Result<Received> {
         let id = op.meta().unwrap().id.clone();
         self.staged
@@ -438,6 +496,7 @@ impl Volume {
         }
         Ok(outcome?)
     }
+
     fn release(&mut self, id: &ItemId) {
         if let Some(staged) = self.staged.get_mut(id) {
             staged.references -= 1;
@@ -446,6 +505,7 @@ impl Volume {
             }
         }
     }
+
     fn forget(&self, id: &ItemId) -> Result<()> {
         let bytes = ExportCursor::from_items([id.clone()]).to_bytes();
         self.spool
@@ -453,37 +513,16 @@ impl Volume {
             .execute("DELETE FROM items WHERE item_id=?1", [bytes])?;
         Ok(())
     }
-    fn archive(
-        &mut self,
-        temporary: &Path,
-        key: &str,
-        id: &ItemId,
-        ids: &[PayloadId],
-    ) -> Result<()> {
-        self.spool.sync()?;
-        File::open(temporary)?.sync_all()?;
-        std::fs::rename(temporary, self.dir.join("items").join(key))?;
-        sync_dir(&self.dir.join("items"))?;
-        let tx = self.spool.catalog.transaction()?;
-        tx.execute(
-            "INSERT OR IGNORE INTO items VALUES(?1,?2,?3)",
-            params![
-                key,
-                id.head().as_slice(),
-                ExportCursor::from_items([id.clone()]).to_bytes()
-            ],
-        )?;
-        for (nth, id) in ids.iter().enumerate() {
-            tx.execute(
-                "INSERT OR IGNORE INTO members VALUES(?1,?2,?3)",
-                params![key, nth as u64, id],
-            )?;
-        }
-        tx.commit()?;
+
+    fn archive_catalog(&mut self, key: &str, id: &ItemId, ids: &[PayloadId]) -> Result<()> {
+        let item_id_bytes = ExportCursor::from_items([id.clone()]).to_bytes();
+        self.spool
+            .persist_item(key, id.head().as_slice(), &item_id_bytes, ids)?;
         sync_dir(&self.dir)?;
         Ok(())
     }
 }
+
 fn digest(file: &mut File, buffer: &mut [u8]) -> Result<String> {
     let mut hasher = blake3::Hasher::new();
     let mut offset = 0;

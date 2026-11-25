@@ -270,9 +270,15 @@ fn io_failure_rolls_back_instead_of_becoming_an_application_rejection() {
     let mut v = open(&path, 1, &mut b);
     write(&mut v, &[0], 7, None, &mut b);
     let mut image = DiskImage::open(dir.path().join("image"), 16, Follow::Working, &mut b).unwrap();
+    let item_file = std::fs::read_dir(path.join("items"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
     File::options()
         .write(true)
-        .open(path.join("payloads"))
+        .open(item_file)
         .unwrap()
         .set_len(0)
         .unwrap();
@@ -315,17 +321,22 @@ fn bounded_parking_duplicates_eviction_and_recovery_reuse_canonical_spool() {
     root_wire.seek(SeekFrom::Start(0)).unwrap();
     receiver.receive(&mut root_wire, &mut b).unwrap();
     assert_eq!(receiver.staged_items(), 0);
-    let length = std::fs::metadata(path.join("payloads")).unwrap().len();
+    assert!(
+        !path.join("payloads").exists(),
+        "zero-spool volume must address payloads directly inside items/"
+    );
+    let items_before: usize = std::fs::read_dir(path.join("items")).unwrap().count();
     drop(receiver);
     let receiver = Volume::open_with_capacity(&path, key(2), 16, 1, &mut b).unwrap();
     assert_eq!(
         receiver.ledger().heads(Heads::Admitted),
         a.ledger().heads(Heads::Admitted)
     );
+    assert!(!path.join("payloads").exists());
     assert_eq!(
-        std::fs::metadata(path.join("payloads")).unwrap().len(),
-        length,
-        "rebuild must not append decoded copies"
+        std::fs::read_dir(path.join("items")).unwrap().count(),
+        items_before,
+        "rebuild must not duplicate archived items"
     );
 }
 

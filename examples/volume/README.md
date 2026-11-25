@@ -44,10 +44,11 @@ Invisible writes are indexed too; visible descendants may refer to them.
 - `Volume`: ledger, immediate synchronous signing, durable wire-item archive.
   Rebuilds history from archived items on open; permissions are supplied by the
   host, not synchronized or persisted as volume policy.
-- `Spool`: append-only canonical bytes; payload IDs are byte offsets. Region
-  metadata and item/member caches live in a SQLite catalog. Data is synced before
-  catalog references commit. Recovery re-verifies wire bytes while reusing
-  cached canonical regions, rather than appending payload copies on every open.
+- `Spool`: direct item-file region table with no separate `payloads` copy on
+  disk. During `Admission` and `ConcatenatedEncoder` export, `Admission::body_offset`
+  and `Concatenated{Decoder,Encoder}::last_member_span` record each member's
+  exact `(item_key, offset, len)` inside `items/<key>` in a SQLite catalog.
+  Reads use O(1) `pread` straight out of the archived wire items.
 - `Buffers`: caller-owned read, decode and one-block buffers, reused throughout
   commit, admission, export, journal preparation and image replay.
 - `stockfoil::ConcatenatedDecoder`: constant-sized framing state. Receive drives actual
