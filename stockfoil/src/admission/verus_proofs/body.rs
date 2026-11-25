@@ -7,7 +7,7 @@ verus! {
 
 /// Accepted decoder bytes include a queued EndMember even before the
 /// verifier has had a work quantum to hash it and process the boundary.
-pub(crate) open spec fn extend_decoded_prefix(prefix: (Seq<Seq<u8>>, Seq<u8>), output: Seq<u8>, status: DecodeStatus)
+pub open spec fn extend_decoded_prefix(prefix: (Seq<Seq<u8>>, Seq<u8>), output: Seq<u8>, status: DecodeStatus)
     -> (Seq<Seq<u8>>, Seq<u8>)
 {
     if status == DecodeStatus::EndMember { (prefix.0.push(prefix.1 + output), Seq::empty()) }

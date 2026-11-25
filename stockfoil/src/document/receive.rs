@@ -1,10 +1,11 @@
-//! The in-memory byte driver. The codec can offer arbitrary decoded bytes;
-//! only the checked Admission produces an offer that can be staged.
+//! The in-memory byte driver. The streaming codec can offer arbitrary decoded
+//! bytes; only the checked Admission produces an offer that can be staged.
 use crate::{
     admission::Admission,
     admission::body::DecodeStatus,
     admission::io::Reply,
     admission::session::{Next, Request},
+    codec::DecodeStep,
     document::stage::{DocumentStorage, StageTable},
     error::Error,
     history::History,
@@ -42,62 +43,36 @@ use {
 pub(crate) mod verus_proofs;
 #[cfg(verus_keep_ghost)]
 #[allow(unused_imports)]
-use verus_proofs::{chunk_prefix, chunk_valid, cursor_matches, reserved_for_ingress};
+use verus_proofs::reserved_for_ingress;
 #[cfg(verus_keep_ghost)]
 #[allow(unused_imports)]
 pub(crate) use verus_proofs::{memory_input_ready, memory_offer_fits, verified_offer};
 
 verus! {
 
-/// The native Codec adapter supplies decoded bytes or an error. No codec
-/// correctness, including the length or content of a successful reply, is
-/// assumed here.
+/// Streaming decoder step callback used by [`verify_memory`]. No codec
+/// correctness is assumed here: [`Admission`] enforces every protocol,
+/// hash, and signature check.
+pub(crate) trait MemoryStream {
+    fn step(
+        &mut self,
+        input: &[u8],
+        eof: bool,
+        capacity: usize,
+        output: &mut Vec<u8>,
+    ) -> Result<DecodeStep, Error>;
+}
+
+/// The native [`Codec`](crate::Codec) adapter opening a streaming decoder.
 pub(crate) trait MemoryDecoder {
-    fn decode(&self, meta: &BundleMeta, input: &[u8]) -> Result<Vec<Arc<[u8]>>, Error>;
+    type Stream: MemoryStream;
+
+    fn open_decoder(&self, meta: &BundleMeta) -> Self::Stream;
 }
 
 pub(crate) struct MemoryOffer {
     pub(crate) op: Admission,
     pub(crate) members: Vec<Arc<[u8]>>,
-}
-
-#[verifier::spinoff_prover]
-fn memory_chunk<'a>(decoded: &'a [Arc<[u8]>], member: &mut usize, offset: &mut usize, capacity: usize)
-    -> (out: (&'a [u8], DecodeStatus))
-    requires chunk_valid(decoded@, *old(member), *old(offset)),
-    ensures chunk_valid(decoded@, *final(member), *final(offset)),
-        extend_decoded_prefix(chunk_prefix(decoded@, *old(member), *old(offset)), out.0@, out.1)
-            == chunk_prefix(decoded@, *final(member), *final(offset)),
-{
-    if *member < decoded.len() {
-        let ghost here = *member;
-        let ghost start = *offset;
-        let bytes: &[u8] = &decoded[*member];
-        let ghost before = chunk_prefix(decoded@, here, start);
-        assert(payload_bytes(decoded@)[here as int] == bytes@);
-        assert(before.1 == bytes@.take(start as int));
-        let end = (*offset).saturating_add(capacity).min(bytes.len());
-        assert(start <= end <= bytes.len());
-        let output = &bytes[*offset..end];
-        proof { assert(bytes@.take(start as int) + output@ =~= bytes@.take(end as int)); }
-        if end == bytes.len() {
-            assert(bytes@.take(end as int) =~= bytes@);
-            assert(before.1 + output@ == bytes@);
-            *member += 1;
-            *offset = 0;
-            assert(payload_bytes(decoded@).take(*member as int) =~= payload_bytes(decoded@).take(here as int).push(bytes@));
-            assert(chunk_prefix(decoded@, *member, *offset).1 =~= Seq::<u8>::empty());
-            assert(extend_decoded_prefix(before, output@, DecodeStatus::EndMember) == chunk_prefix(decoded@, *member, *offset));
-            return (output, DecodeStatus::EndMember);
-        } else {
-            *offset = end;
-            assert(extend_decoded_prefix(before, output@, DecodeStatus::Working) == chunk_prefix(decoded@, *member, *offset));
-            return (output, DecodeStatus::Working);
-        }
-    } else {
-        assert(chunk_prefix(decoded@, *member, *offset).1 == Seq::<u8>::empty());
-        return (&[], DecodeStatus::Finished);
-    }
 }
 
 /// Drive the real byte protocol from this item. No History is borrowed or
@@ -118,8 +93,10 @@ pub(crate) fn verify_memory<D: MemoryDecoder>(fresh: Admission, decoder: &D, ite
     let ghost initial = fresh;
     let mut op = fresh;
     proof { op.transport_facts(); op.driver_facts(); op.driver_view().header_is_unbound(); }
-    let mut members: Option<Vec<Arc<[u8]>>> = None;
-    let (mut member, mut offset) = (0usize, 0usize);
+    let mut stream: Option<D::Stream> = None;
+    let mut scratch: Vec<u8> = Vec::new();
+    let mut current: Vec<u8> = Vec::new();
+    let mut members: Vec<Arc<[u8]>> = Vec::new();
     loop
         invariant initial == fresh,
             op.transport_ready(), !op.driver_view().session_view().is_bind(), !op.driver_view().session_view().is_publish(),
@@ -128,7 +105,7 @@ pub(crate) fn verify_memory<D: MemoryDecoder>(fresh: Admission, decoder: &D, ite
             op.driver_view().observations() == initial.driver_view().observations(),
             op.driver_view().session_view().read_bytes().is_prefix_of(item@),
             op.driver_view().session_view().input_ended() ==> op.driver_view().session_view().read_bytes() == item@,
-            cursor_matches(op.driver_view().session_view(), members, member, offset),
+            op.driver_view().session_view().decoded_prefix() == (payload_bytes(members@), current@),
     {
         let ghost before = op;
         let next = op.next();
@@ -143,9 +120,6 @@ pub(crate) fn verify_memory<D: MemoryDecoder>(fresh: Admission, decoder: &D, ite
                     op.next_prefix_facts(&before, observed);
                     op.transport_facts(); op.driver_facts();
                     op.driver_view().byte_history_gate();
-                }
-                let members = match members { Some(members) => members, None => Vec::new() };
-                proof {
                     let meta = op.driver_view().session_view().metadata().unwrap();
                     meta.member_count_facts();
                     assert(op.driver_view().session_view().read_bytes() == item@);
@@ -158,7 +132,6 @@ pub(crate) fn verify_memory<D: MemoryDecoder>(fresh: Admission, decoder: &D, ite
             _ => return Err(Error::Protocol("unexpected in-memory verification state")),
         }
         proof { op.next_prefix_facts(&before, observed); op.transport_facts(); }
-        assert(cursor_matches(op.driver_view().session_view(), members, member, offset));
         let request = op.request();
         proof { op.request_fields_facts(request); }
         let (ticket, request) = request.ok_or(Error::Protocol("missing admission request"))?;
@@ -173,37 +146,46 @@ pub(crate) fn verify_memory<D: MemoryDecoder>(fresh: Admission, decoder: &D, ite
                 proof { op.reply_prefix_facts(&before_reply, provided, accepted); }
                 accepted.map_err(reply_error)?;
                 assert(op.driver_view().session_view().read_bytes() =~= item@.take(end as int));
-                assert(cursor_matches(op.driver_view().session_view(), members, member, offset));
             },
-            Request::Decode { meta, input, capacity, .. } => {
-                let input_len = input.len();
-                let first = members.is_none();
-                assert(before_reply.driver_view().session_view().metadata() == Some(*meta));
-                if first {
-                    assert(member == 0 && offset == 0);
-                    let decoded = decoder.decode(meta, input)?;
-                    if decoded.len() != meta.len() {
-                        return Err(Error::Codec("wrong number of decoded members".into()));
-                    }
-                    assert(chunk_prefix(decoded@, member, offset) == (Seq::<Seq<u8>>::empty(), Seq::<u8>::empty())) by {
-                        assert(payload_bytes(decoded@).take(0) =~= Seq::<Seq<u8>>::empty());
-                        if decoded.len() > 0 { assert(payload_bytes(decoded@)[0].take(0) =~= Seq::<u8>::empty()); }
-                    };
-                    assert(cursor_matches(before_reply.driver_view().session_view(), Some(decoded), member, offset));
-                    members = Some(decoded);
+            Request::Decode { meta, input, eof, capacity } => {
+                if stream.is_none() {
+                    stream = Some(decoder.open_decoder(meta));
                 }
-                let decoded = members.as_ref().unwrap();
-                assert(cursor_matches(before_reply.driver_view().session_view(), members, member, offset));
-                assert(before_reply.driver_view().session_view().decoded_prefix() == chunk_prefix(decoded@, member, offset));
-                let consumed = if first { input_len } else { 0 };
-                let (output, status) = memory_chunk(decoded, &mut member, &mut offset, capacity);
-                let reply = Reply::Decoded { consumed, output, status };
+                let active = stream.as_mut().unwrap();
+                let step = active.step(input, eof, capacity, &mut scratch)?;
+                let reply = Reply::Decoded {
+                    consumed: step.consumed,
+                    output: &scratch,
+                    status: step.status,
+                };
                 let ghost provided = reply;
                 let accepted = op.reply(ticket, reply);
                 proof { op.reply_prefix_facts(&before_reply, provided, accepted); }
                 accepted.map_err(reply_error)?;
-                assert(op.driver_view().session_view().decoded_prefix() == chunk_prefix(decoded@, member, offset));
-                assert(cursor_matches(op.driver_view().session_view(), members, member, offset));
+                let ghost prev_current = current@;
+                let ghost prev_members = members@;
+                match step.status {
+                    DecodeStatus::Working | DecodeStatus::NeedInput | DecodeStatus::Finished => {
+                        current.extend_from_slice(&scratch);
+                        proof {
+                            assert(current@ =~= prev_current + scratch@);
+                        }
+                    },
+                    DecodeStatus::EndMember => {
+                        current.extend_from_slice(&scratch);
+                        let mut owned = Vec::with_capacity(current.len());
+                        owned.extend_from_slice(&current);
+                        current.clear();
+                        let shared = crate::trusted::stdlib::share_bytes(owned);
+                        members.push(shared);
+                        proof {
+                            assert((*shared)@ =~= prev_current + scratch@);
+                            assert(payload_bytes(members@) =~= payload_bytes(prev_members).push(prev_current + scratch@));
+                            assert(current@ =~= Seq::<u8>::empty());
+                        }
+                    },
+                }
+                assert(op.driver_view().session_view().decoded_prefix() == (payload_bytes(members@), current@));
             },
             Request::Bind { .. } => return Err(Error::Protocol("verification attempted to bind")),
         }

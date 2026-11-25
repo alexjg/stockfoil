@@ -448,9 +448,29 @@ impl<C: Codec> Document<C> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+pub(crate) struct CodecStream<D>(D);
+
+#[cfg(not(verus_keep_ghost))]
+impl<D: crate::StreamDecoder> crate::document::receive::MemoryStream for CodecStream<D> {
+    fn step(
+        &mut self,
+        input: &[u8],
+        eof: bool,
+        capacity: usize,
+        output: &mut Vec<u8>,
+    ) -> Result<crate::DecodeStep, Error> {
+        self.0
+            .step(input, eof, capacity, output)
+            .map_err(|error| Error::Codec(error.to_string()))
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 impl<C: Codec> MemoryDecoder for C {
-    fn decode(&self, meta: &crate::BundleMeta, input: &[u8]) -> Result<Vec<Bytes>, Error> {
-        Codec::decode(self, meta, input).map_err(|error| Error::Codec(error.to_string()))
+    type Stream = CodecStream<C::Decoder>;
+
+    fn open_decoder(&self, meta: &crate::BundleMeta) -> Self::Stream {
+        CodecStream(Codec::decoder(self, meta))
     }
 }
 

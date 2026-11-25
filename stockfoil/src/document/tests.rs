@@ -12,17 +12,25 @@ use std::sync::Arc;
 #[test]
 fn codec_bytes_must_authenticate_before_staging() {
     struct WrongBytes(FormatId);
+    struct WrongBlock;
+    impl crate::BlockDecoder for WrongBlock {
+        type Error = &'static str;
+        fn decode_block(&mut self, _: &[u8]) -> Result<Vec<Bytes>, Self::Error> {
+            // The correct member count, but not the bytes that were signed.
+            Ok(vec![Bytes::from(&b"wrong canonical bytes"[..])])
+        }
+    }
     impl Codec for WrongBytes {
         type Error = &'static str;
+        type Decoder = crate::BufferedDecoder<WrongBlock>;
         fn format(&self) -> &FormatId {
             &self.0
         }
         fn encode(&self, _: &crate::BundleMeta, _: &[Bytes]) -> Result<Vec<u8>, Self::Error> {
             Err("decode-only test codec")
         }
-        fn decode(&self, _: &crate::BundleMeta, _: &[u8]) -> Result<Vec<Bytes>, Self::Error> {
-            // The correct member count, but not the bytes that were signed.
-            Ok(vec![Bytes::from(&b"wrong canonical bytes"[..])])
+        fn decoder(&self, _: &crate::BundleMeta) -> Self::Decoder {
+            crate::BufferedDecoder::new(WrongBlock)
         }
     }
     let key = SigningKey::from_bytes(&[1; 32]);

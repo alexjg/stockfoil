@@ -177,6 +177,7 @@ impl ExportProbe {
 
 impl Codec for ExportProbe {
     type Error = &'static str;
+    type Decoder = ConcatenatedDecoder;
 
     fn format(&self) -> &FormatId {
         self.inner.format()
@@ -192,8 +193,8 @@ impl Codec for ExportProbe {
         self.inner.encode(meta, members)
     }
 
-    fn decode(&self, meta: &BundleMeta, body: &[u8]) -> Result<Vec<Bytes>, Self::Error> {
-        self.inner.decode(meta, body)
+    fn decoder(&self, meta: &BundleMeta) -> Self::Decoder {
+        self.inner.decoder(meta)
     }
 }
 

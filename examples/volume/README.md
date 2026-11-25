@@ -50,7 +50,7 @@ Invisible writes are indexed too; visible descendants may refer to them.
   cached canonical regions, rather than appending payload copies on every open.
 - `Buffers`: caller-owned read, decode and one-block buffers, reused throughout
   commit, admission, export, journal preparation and image replay.
-- `BodyDecoder`: constant-sized framing state. Receive drives actual
+- `stockfoil::ConcatenatedDecoder`: constant-sized framing state. Receive drives actual
   `Admission` read/decode requests with the caller's explicit buffer sizes.
 - `BlockIndex`: SQLite rows for delivered writes, block ordinals, participation,
   winners and its checkpoint. Bounded page caches and file-backed temporary

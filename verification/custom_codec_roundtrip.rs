@@ -1,12 +1,21 @@
-//! Example of verifying a different body format and composing the generic
-//! C3 theorem. The two codec values need not be the same instance; here the
-//! actual framing tag, not just the FormatId, determines compatibility.
+//! Example of verifying a different streaming body format and composing the
+//! generic C3 theorem. The two codec values need not be the same instance; here
+//! the actual framing tag, not just the FormatId, determines compatibility.
 use crate::{
-    admission::session::Receipt, meta::{BundleMeta,Limits},
-    codec::{Codec,Concatenated}, document::Document,
-    document_export_roundtrip::{document_round_trip_ready,document_round_trip_result,export_document_round_trip_with_codecs},
-    history::export_cursor::ExportCursor, history::export_plan::ExportPlan, meta::FormatId, history::History,
-    roundtrip_file::codec_pair, wire::header::metadata_agrees,
+    admission::body::DecodeStatus,
+    admission::session::Receipt,
+    codec::{Codec, Concatenated, ConcatenatedDecoder, DecodeStep, StreamDecoder, emitted_is_prefix},
+    document::Document,
+    document_export_roundtrip::{
+        document_round_trip_ready, document_round_trip_result,
+        export_document_round_trip_with_codecs,
+    },
+    history::History,
+    history::export_cursor::ExportCursor,
+    history::export_plan::ExportPlan,
+    meta::{BundleMeta, FormatId, Limits},
+    roundtrip_file::codec_pair,
+    wire::header::metadata_agrees,
 };
 use std::sync::Arc;
 use vstd::prelude::*;
@@ -18,6 +27,12 @@ pub struct Tagged {
     tag: u8,
 }
 
+pub struct TaggedDecoder {
+    inner: ConcatenatedDecoder,
+    tag: u8,
+    seen_tag: bool,
+}
+
 impl Tagged {
     pub closed spec fn tag_view(&self) -> u8 { self.tag }
 
@@ -26,8 +41,143 @@ impl Tagged {
     { Self { inner: Concatenated::new(format), tag } }
 }
 
+impl StreamDecoder for TaggedDecoder {
+    type Error = &'static str;
+
+    closed spec fn inv(&self) -> bool {
+        &&& self.inner.inv()
+        &&& (!self.seen_tag ==> {
+            &&& self.inner.consumed() == Seq::<u8>::empty()
+            &&& self.inner.emitted() == (Seq::<Seq<u8>>::empty(), Seq::<u8>::empty())
+            &&& !self.inner.finished()
+            &&& !self.inner.input_ended()
+        })
+    }
+
+    closed spec fn consumed(&self) -> Seq<u8> {
+        if self.seen_tag { seq![self.tag] + self.inner.consumed() } else { Seq::empty() }
+    }
+
+    closed spec fn emitted(&self) -> (Seq<Seq<u8>>, Seq<u8>) { self.inner.emitted() }
+    closed spec fn finished(&self) -> bool { self.inner.finished() }
+    closed spec fn input_ended(&self) -> bool { self.seen_tag && self.inner.input_ended() }
+
+    closed spec fn tracks(&self, meta: &BundleMeta, payloads: Seq<Seq<u8>>, full_body: Seq<u8>) -> bool {
+        &&& full_body.len() > 0
+        &&& full_body[0] == self.tag
+        &&& self.inner.tracks(meta, payloads, full_body.skip(1))
+    }
+
+    #[verifier::spinoff_prover]
+    fn step(
+        &mut self,
+        input: &[u8],
+        eof: bool,
+        capacity: usize,
+        output: &mut Vec<u8>,
+    ) -> (out: Result<DecodeStep, Self::Error>)
+    {
+        if !self.seen_tag {
+            output.clear();
+            if input.is_empty() {
+                if eof { return Err("wrong codec tag"); }
+                proof {
+                    assert(self.consumed() + input@.take(0) =~= self.consumed());
+                    assert forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, full_body: Seq<u8>|
+                        #[trigger] self.tracks(meta, payloads, full_body)
+                        implies emitted_is_prefix(self.emitted(), payloads) by {
+                        if payloads.len() == 0 {
+                            assert(self.emitted().0 =~= payloads);
+                        } else {
+                            assert(self.emitted().0 =~= payloads.take(0));
+                            assert(self.emitted().1 =~= payloads[0].take(0));
+                        }
+                    }
+                }
+                return Ok(DecodeStep { consumed: 0, status: DecodeStatus::NeedInput });
+            }
+            if input[0] != self.tag {
+                proof {
+                    assert forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, full_body: Seq<u8>|
+                        #[trigger] self.tracks(meta, payloads, full_body)
+                        && self.consumed().len() + input.len() <= full_body.len()
+                        && (self.consumed() + input@) == full_body.take((self.consumed().len() + input.len()) as int)
+                        implies false by {
+                        assert((self.consumed() + input@)[0] == input[0]);
+                        assert(full_body.take((self.consumed().len() + input.len()) as int)[0] == full_body[0]);
+                    }
+                }
+                return Err("wrong codec tag");
+            }
+            self.seen_tag = true;
+            let rest = &input[1..];
+            let ghost orig_self = *old(self);
+            if rest.is_empty() && !eof {
+                proof {
+                    assert(input@.take(1) =~= seq![self.tag]);
+                    assert(orig_self.consumed() + input@.take(1) =~= self.consumed());
+                    assert forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, full_body: Seq<u8>|
+                        #[trigger] orig_self.tracks(meta, payloads, full_body)
+                        implies self.tracks(meta, payloads, full_body) && emitted_is_prefix(self.emitted(), payloads) by {
+                        if payloads.len() == 0 {
+                            assert(self.emitted().0 =~= payloads);
+                        } else {
+                            assert(self.emitted().0 =~= payloads.take(0));
+                            assert(self.emitted().1 =~= payloads[0].take(0));
+                        }
+                    }
+                }
+                return Ok(DecodeStep { consumed: 1, status: DecodeStatus::NeedInput });
+            }
+            proof {
+                assert forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, full_body: Seq<u8>|
+                    #[trigger] orig_self.tracks(meta, payloads, full_body)
+                    && orig_self.consumed().len() + input.len() <= full_body.len()
+                    && (orig_self.consumed() + input@) == full_body.take((orig_self.consumed().len() + input.len()) as int)
+                    && (eof <==> orig_self.consumed().len() + input.len() == full_body.len())
+                    implies self.inner.tracks(meta, payloads, full_body.skip(1))
+                        && self.inner.consumed().len() + rest.len() <= full_body.skip(1).len()
+                        && (self.inner.consumed() + rest@) == full_body.skip(1).take((self.inner.consumed().len() + rest.len()) as int)
+                        && (eof <==> self.inner.consumed().len() + rest.len() == full_body.skip(1).len()) by {
+                    assert(input@ =~= orig_self.consumed() + input@);
+                    assert(rest@ =~= input@.skip(1));
+                    assert(full_body.take(input.len() as int).skip(1) =~= full_body.skip(1).take(rest.len() as int));
+                    assert(self.inner.consumed() + rest@ =~= rest@);
+                }
+            }
+            let step = self.inner.step(rest, eof, capacity, output)?;
+            proof {
+                assert(input@.take((step.consumed + 1) as int) =~= seq![self.tag] + rest@.take(step.consumed as int));
+                assert(orig_self.consumed() + input@.take((step.consumed + 1) as int) =~= self.consumed());
+            }
+            return Ok(DecodeStep { consumed: step.consumed + 1, status: step.status });
+        }
+        proof {
+            assert forall|meta: &BundleMeta, payloads: Seq<Seq<u8>>, full_body: Seq<u8>|
+                #[trigger] self.tracks(meta, payloads, full_body)
+                && self.consumed().len() + input.len() <= full_body.len()
+                && (self.consumed() + input@) == full_body.take((self.consumed().len() + input.len()) as int)
+                && (eof <==> self.consumed().len() + input.len() == full_body.len())
+                implies self.inner.consumed().len() + input.len() <= full_body.skip(1).len()
+                    && (self.inner.consumed() + input@) == full_body.skip(1).take((self.inner.consumed().len() + input.len()) as int)
+                    && (eof <==> self.inner.consumed().len() + input.len() == full_body.skip(1).len()) by {
+                assert((self.consumed() + input@).skip(1) =~= self.inner.consumed() + input@);
+                assert(full_body.take((self.consumed().len() + input.len()) as int).skip(1)
+                    =~= full_body.skip(1).take((self.inner.consumed().len() + input.len()) as int));
+            }
+        }
+        let step = self.inner.step(input, eof, capacity, output)?;
+        proof {
+            assert((seq![self.tag] + old(self).inner.consumed()) + input@.take(step.consumed as int)
+                =~= seq![self.tag] + (old(self).inner.consumed() + input@.take(step.consumed as int)));
+        }
+        Ok(step)
+    }
+}
+
 impl Codec for Tagged {
     type Error = &'static str;
+    type Decoder = TaggedDecoder;
 
     open spec fn lossless(&self) -> bool { true }
 
@@ -47,11 +197,21 @@ impl Codec for Tagged {
         Ok(body)
     }
 
-    fn decode(&self, meta: &BundleMeta, body: &[u8]) -> Result<Vec<Arc<[u8]>>,Self::Error> {
-        if body.len() == 0 || body[0] != self.tag { return Err("wrong codec tag"); }
-        let rest = &body[1..];
-        assert(rest@ =~= body@.skip(1));
-        self.inner.decode(meta,rest)
+    fn decoder(&self, meta: &BundleMeta) -> (out: Self::Decoder) {
+        let inner = self.inner.decoder(meta);
+        let out = TaggedDecoder {
+            inner,
+            tag: self.tag,
+            seen_tag: false,
+        };
+        proof {
+            assert forall|payloads: Seq<Seq<u8>>, body: Seq<u8>|
+                #[trigger] self.encodes(meta, payloads, body)
+                implies out.tracks(meta, payloads, body) by {
+                assert(self.inner.encodes(meta, payloads, body.skip(1)));
+            }
+        }
+        out
     }
 }
 

@@ -7,7 +7,7 @@ use std::{
 use stockfoil::{
     Author, CommitHash, ExportCursor, Follow, Heads, Received, WritePermission, WritePermissions,
 };
-use stockfoil_volume::{BLOCK_BYTES, BlockIndex, BodyDecoder, Buffers, DiskImage, Fault, Volume};
+use stockfoil_volume::{BLOCK_BYTES, BlockIndex, Buffers, DiskImage, Fault, Volume};
 use tempfile::TempDir;
 
 fn key(n: u8) -> SigningKey {
@@ -331,40 +331,44 @@ fn bounded_parking_duplicates_eviction_and_recovery_reuse_canonical_spool() {
 
 #[test]
 fn framing_decoder_handles_single_byte_buffers_and_rejects_truncation_and_trailing_data() {
-    use stockfoil::DecodeStatus;
+    use stockfoil::{ConcatenatedDecoder, DecodeStatus, StreamDecoder};
     let body = [
         3u64.to_le_bytes().as_slice(),
         b"abc",
         0u64.to_le_bytes().as_slice(),
     ]
     .concat();
-    let mut d = BodyDecoder::new(2);
+    let mut d = ConcatenatedDecoder::new(2);
     let mut offset = 0;
     let mut decoded = Vec::new();
     let mut ends = 0;
+    let mut out = Vec::new();
     loop {
         let end = (offset + 1).min(body.len());
-        let mut out = [0; 1];
-        let (consumed, produced, status) = d
-            .step(&body[offset..end], end == body.len(), &mut out)
+        let step = d
+            .step(&body[offset..end], end == body.len(), 1, &mut out)
             .unwrap();
-        offset += consumed;
-        decoded.extend_from_slice(&out[..produced]);
-        if status == DecodeStatus::EndMember {
+        offset += step.consumed;
+        decoded.extend_from_slice(&out);
+        if step.status == DecodeStatus::EndMember {
             ends += 1;
         }
-        if status == DecodeStatus::Finished {
+        if step.status == DecodeStatus::Finished {
             break;
         }
     }
     assert_eq!(decoded, b"abc");
     assert_eq!(ends, 2);
     assert!(
-        BodyDecoder::new(1)
-            .step(&[1, 2], true, &mut [0; 1])
+        ConcatenatedDecoder::new(1)
+            .step(&[1, 2], true, 1, &mut out)
             .is_err()
     );
-    assert!(BodyDecoder::new(0).step(&[1], true, &mut [0; 1]).is_err());
+    assert!(
+        ConcatenatedDecoder::new(0)
+            .step(&[1], true, 1, &mut out)
+            .is_err()
+    );
 }
 
 #[test]

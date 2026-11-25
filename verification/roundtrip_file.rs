@@ -144,7 +144,7 @@ pub(crate) fn verify_codec_file<R: Codec>(file: &WireItem, codec: &R, expected: 
     }
     let encoded = &file.bytes[end..];
     assert(codec.encodes(&decoded,body,encoded@));
-    let Ok(members) = codec.decode(&decoded,encoded) else {
+    let Ok(members) = crate::codec::decode_body(codec,&decoded,encoded) else {
         assert(false);
         unreachable!("lossless decoder must accept its encoded body");
     };

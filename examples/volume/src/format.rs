@@ -1,75 +1,7 @@
 use crate::{Error, Region, Result, Spool};
-use stockfoil::DecodeStatus;
 
 pub const BLOCK_BYTES: usize = 64 * 1024;
 pub const FORMAT: &str = "stockfoil/volume/v1";
-
-/// Body framing: u64 LE canonical length, then canonical bytes, per member.
-/// No compression/deltas; only eight bytes of decoder state plus counters.
-pub struct BodyDecoder {
-    members: usize,
-    length: [u8; 8],
-    have: usize,
-    remaining: Option<u64>,
-}
-impl BodyDecoder {
-    pub fn new(members: usize) -> Self {
-        Self {
-            members,
-            length: [0; 8],
-            have: 0,
-            remaining: None,
-        }
-    }
-    pub fn step(
-        &mut self,
-        input: &[u8],
-        eof: bool,
-        out: &mut [u8],
-    ) -> Result<(usize, usize, DecodeStatus)> {
-        if self.members == 0 {
-            if !input.is_empty() {
-                return Err(Error::Invalid("trailing bundle bytes"));
-            }
-            return Ok((0, 0, DecodeStatus::Finished));
-        }
-        let mut consumed = 0;
-        if self.remaining.is_none() {
-            let n = (8 - self.have).min(input.len());
-            self.length[self.have..self.have + n].copy_from_slice(&input[..n]);
-            self.have += n;
-            consumed += n;
-            if self.have == 8 {
-                self.remaining = Some(u64::from_le_bytes(self.length));
-                self.have = 0;
-            } else if eof {
-                return Err(Error::Invalid("short member length"));
-            } else {
-                return Ok((consumed, 0, DecodeStatus::NeedInput));
-            }
-        }
-        let remaining = self.remaining.as_mut().unwrap();
-        let n = (*remaining)
-            .min((input.len() - consumed) as u64)
-            .min(out.len() as u64) as usize;
-        out[..n].copy_from_slice(&input[consumed..consumed + n]);
-        consumed += n;
-        *remaining -= n as u64;
-        let status = if *remaining == 0 {
-            self.remaining = None;
-            self.members -= 1;
-            DecodeStatus::EndMember
-        } else if consumed == input.len() {
-            if eof {
-                return Err(Error::Invalid("short member body"));
-            }
-            DecodeStatus::NeedInput
-        } else {
-            DecodeStatus::Working
-        };
-        Ok((consumed, n, status))
-    }
-}
 
 /// Canonical payload: count, increasing u64 block indices, full block contents.
 /// Parsing is two bounded scans of the header, never an array of all blocks.

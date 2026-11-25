@@ -11,7 +11,7 @@
 //! - `0x01 | uleb(dict_index) | uleb(value.len) | value` (reference to an earlier key)
 use crate::Assignment;
 use std::collections::HashMap;
-use stockfoil::{BundleMeta, Bytes, Codec, FormatId};
+use stockfoil::{BlockDecoder, BufferedDecoder, BundleMeta, Bytes, Codec, FormatId};
 
 pub const FORMAT: &str = "stockfoil/mv-register";
 pub const MAX_KEY_BYTES: usize = 1024;
@@ -172,11 +172,32 @@ pub fn decode_assignment(canonical: &[u8]) -> Result<Assignment, &'static str> {
     }
     Ok(assignment)
 }
+pub struct RegisterBlockDecoder {
+    codec: RegisterCodec,
+    member_count: usize,
+}
+
+impl BlockDecoder for RegisterBlockDecoder {
+    type Error = &'static str;
+
+    fn decode_block(&mut self, body: &[u8]) -> Result<Vec<Bytes>, Self::Error> {
+        Ok(self
+            .codec
+            .decode_body(self.member_count, body)?
+            .into_iter()
+            .map(|a| Bytes::from(a.encode()))
+            .collect())
+    }
+}
+
 impl Codec for RegisterCodec {
     type Error = &'static str;
+    type Decoder = BufferedDecoder<RegisterBlockDecoder>;
+
     fn format(&self) -> &FormatId {
         &self.format
     }
+
     fn encode(&self, _meta: &BundleMeta, payloads: &[Bytes]) -> Result<Vec<u8>, Self::Error> {
         let assignments = payloads
             .iter()
@@ -184,12 +205,12 @@ impl Codec for RegisterCodec {
             .collect::<Result<Vec<_>, _>>()?;
         self.encode_body(&assignments.iter().collect::<Vec<_>>())
     }
-    fn decode(&self, meta: &BundleMeta, body: &[u8]) -> Result<Vec<Bytes>, Self::Error> {
-        Ok(self
-            .decode_body(meta.len(), body)?
-            .into_iter()
-            .map(|a| Bytes::from(a.encode()))
-            .collect())
+
+    fn decoder(&self, meta: &BundleMeta) -> Self::Decoder {
+        BufferedDecoder::new(RegisterBlockDecoder {
+            codec: self.clone(),
+            member_count: meta.len(),
+        })
     }
 }
 

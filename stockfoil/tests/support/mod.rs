@@ -47,6 +47,7 @@ impl Default for ChunkCodec {
 
 impl Codec for ChunkCodec {
     type Error = &'static str;
+    type Decoder = ChunkDecoder;
 
     fn format(&self) -> &FormatId {
         &self.format
@@ -64,23 +65,8 @@ impl Codec for ChunkCodec {
         Ok(out)
     }
 
-    fn decode(&self, meta: &BundleMeta, body: &[u8]) -> Result<Vec<Bytes>, &'static str> {
-        let mut decoder = ChunkDecoder::new(meta.len());
-        let mut members = Vec::with_capacity(meta.len());
-        let mut current = Vec::new();
-        let mut buf = vec![0u8; 4096];
-        let mut pos = 0;
-        loop {
-            let p = decoder.step(&body[pos..], true, &mut buf)?;
-            pos += p.consumed;
-            current.extend_from_slice(&buf[..p.produced]);
-            match p.status {
-                DecodeStatus::EndMember => members.push(Bytes::from(std::mem::take(&mut current))),
-                DecodeStatus::Finished => return Ok(members),
-                DecodeStatus::NeedInput => return Err("truncated body"),
-                DecodeStatus::Working => {}
-            }
-        }
+    fn decoder(&self, meta: &BundleMeta) -> Self::Decoder {
+        ChunkDecoder::new(meta.len())
     }
 }
 
@@ -177,6 +163,27 @@ impl ChunkDecoder {
                 });
             }
         }
+    }
+}
+
+impl StreamDecoder for ChunkDecoder {
+    type Error = &'static str;
+
+    fn step(
+        &mut self,
+        input: &[u8],
+        eof: bool,
+        capacity: usize,
+        output: &mut Vec<u8>,
+    ) -> Result<DecodeStep, Self::Error> {
+        output.clear();
+        output.resize(capacity, 0);
+        let p = ChunkDecoder::step(self, input, eof, output)?;
+        output.truncate(p.produced);
+        Ok(DecodeStep {
+            consumed: p.consumed,
+            status: p.status,
+        })
     }
 }
 

@@ -386,32 +386,79 @@
 //! When exporting an item (whether a 1-commit standalone item or an $N$-commit
 //! fragment), `stockfoil` passes the [`BundleMeta`] and the slice of $N$ canonical
 //! payloads to [`Codec::encode`], which produces the item's body bytes. When
-//! receiving an item, `stockfoil` parses the header into [`BundleMeta`] and passes
-//! it along with the body bytes to [`Codec::decode`], which must return the $N$
-//! canonical payloads.
+//! receiving an item, `stockfoil` parses the header into [`BundleMeta`] and opens
+//! a streaming [`StreamDecoder`] via [`Codec::decoder`] that emits the $N$
+//! canonical payloads in bounded chunks.
 //!
-//! This gives your application complete freedom over bundle compression—you can
-//! extract a shared key dictionary across all $N$ commits, delta-encode, or run a
-//! columnar compressor—subject to one invariant:
+//! Formats that compress across all $N$ commits at once (such as a shared key
+//! table or columnar block) can implement the whole-body [`BlockDecoder`] trait
+//! and wrap it in [`BufferedDecoder`], while streaming formats (like the built-in
+//! [`Concatenated`] / [`ConcatenatedDecoder`]) implement [`StreamDecoder`] directly
+//! in $O(1)$ memory—usable identically with [`Document`], [`Replica`], and
+//! out-of-core [`Ledger`] / [`Admission`] hosts.
 //!
-//! > **The lossless round-trip rule:** [`Codec::decode`] must return the exact,
-//! > byte-for-byte canonical payload for each of the $N$ members in [`BundleMeta`].
+//! > **The lossless round-trip rule:** decoding an encoded body must emit the
+//! > exact, byte-for-byte canonical payload for each of the $N$ members in
+//! > [`BundleMeta`].
 //!
 //! For example, if each commit's canonical payload is `"key=value"`, a custom
 //! [`Codec`] can deduplicate repeated keys across all $N$ members of a fragment
-//! into a shared string table at the front of the bundle body, and reconstruct the
-//! `"key=value"` strings on decode:
+//! into a shared string table at the front of the bundle body, and adapt its
+//! whole-body decoder with [`BufferedDecoder`]:
 //!
 //! ```rust
 //! use std::collections::BTreeSet;
-//! use stockfoil::{BundleMeta, Bytes, Codec, FormatId};
+//! use stockfoil::{BlockDecoder, BufferedDecoder, BundleMeta, Bytes, Codec, FormatId};
 //!
 //! struct KeyTableCodec {
 //!     format: FormatId,
 //! }
 //!
+//! struct KeyTableDecoder {
+//!     member_count: usize,
+//! }
+//!
+//! impl BlockDecoder for KeyTableDecoder {
+//!     type Error = &'static str;
+//!
+//!     fn decode_block(&mut self, mut body: &[u8]) -> Result<Vec<Bytes>, Self::Error> {
+//!         let take_u32 = |b: &mut &[u8]| -> Result<usize, &'static str> {
+//!             let bytes = b.get(..4).ok_or("truncated")?;
+//!             *b = &b[4..];
+//!             Ok(u32::from_le_bytes(bytes.try_into().unwrap()) as usize)
+//!         };
+//!         let key_count = take_u32(&mut body)?;
+//!         let mut keys = Vec::with_capacity(key_count);
+//!         for _ in 0..key_count {
+//!             let len = take_u32(&mut body)?;
+//!             let k = body.get(..len).ok_or("truncated key")?;
+//!             body = &body[len..];
+//!             keys.push(k);
+//!         }
+//!         let mut members = Vec::with_capacity(self.member_count);
+//!         for _ in 0..self.member_count {
+//!             let key_idx = take_u32(&mut body)?;
+//!             let k = *keys.get(key_idx).ok_or("bad key index")?;
+//!             let v_len = take_u32(&mut body)?;
+//!             let v = body.get(..v_len).ok_or("truncated value")?;
+//!             body = &body[v_len..];
+//!             // Reconstruct the exact canonical "key=value" bytes for this commit.
+//!             let mut canonical = Vec::with_capacity(k.len() + 1 + v.len());
+//!             canonical.extend_from_slice(k);
+//!             canonical.push(b'=');
+//!             canonical.extend_from_slice(v);
+//!             members.push(Bytes::from(canonical));
+//!         }
+//!         if !body.is_empty() {
+//!             return Err("trailing bytes");
+//!         }
+//!         Ok(members)
+//!     }
+//! }
+//!
 //! impl Codec for KeyTableCodec {
 //!     type Error = &'static str;
+//!     type Decoder = BufferedDecoder<KeyTableDecoder>;
 //!
 //!     fn format(&self) -> &FormatId {
 //!         &self.format
@@ -445,38 +492,10 @@
 //!         Ok(body)
 //!     }
 //!
-//!     fn decode(&self, meta: &BundleMeta, mut body: &[u8]) -> Result<Vec<Bytes>, Self::Error> {
-//!         let take_u32 = |b: &mut &[u8]| -> Result<usize, &'static str> {
-//!             let bytes = b.get(..4).ok_or("truncated")?;
-//!             *b = &b[4..];
-//!             Ok(u32::from_le_bytes(bytes.try_into().unwrap()) as usize)
-//!         };
-//!         let key_count = take_u32(&mut body)?;
-//!         let mut keys = Vec::with_capacity(key_count);
-//!         for _ in 0..key_count {
-//!             let len = take_u32(&mut body)?;
-//!             let k = body.get(..len).ok_or("truncated key")?;
-//!             body = &body[len..];
-//!             keys.push(k);
-//!         }
-//!         let mut members = Vec::with_capacity(meta.len());
-//!         for _ in 0..meta.len() {
-//!             let key_idx = take_u32(&mut body)?;
-//!             let k = *keys.get(key_idx).ok_or("bad key index")?;
-//!             let v_len = take_u32(&mut body)?;
-//!             let v = body.get(..v_len).ok_or("truncated value")?;
-//!             body = &body[v_len..];
-//!             // Reconstruct the exact canonical "key=value" bytes for this commit.
-//!             let mut canonical = Vec::with_capacity(k.len() + 1 + v.len());
-//!             canonical.extend_from_slice(k);
-//!             canonical.push(b'=');
-//!             canonical.extend_from_slice(v);
-//!             members.push(Bytes::from(canonical));
-//!         }
-//!         if !body.is_empty() {
-//!             return Err("trailing bytes");
-//!         }
-//!         Ok(members)
+//!     fn decoder(&self, meta: &BundleMeta) -> Self::Decoder {
+//!         BufferedDecoder::new(KeyTableDecoder {
+//!             member_count: meta.len(),
+//!         })
 //!     }
 //! }
 //! ```
@@ -523,7 +542,7 @@
 //! commit hash commits to its parents' hashes, an author's signature on a commit
 //! near the tip of a fragment *transitively authenticates* all of that author's
 //! ancestor commits inside the same fragment. When receiving a fragment,
-//! `stockfoil` uses your [`Codec::decode`] to reconstruct each member's canonical
+//! `stockfoil` uses your [`Codec::decoder`] to stream each member's canonical
 //! payload, recomputes every member's [`CommitHash`] up the parent graph, and
 //! verifies that every author's members are covered by a signature from that author
 //! inside the fragment. If Alice authored 5,000 commits in a fragment and signed
@@ -790,7 +809,10 @@ pub mod sedimentree;
 /// Canonical bytes of one in-memory commit. Cloning does not copy its contents.
 pub type Bytes = std::sync::Arc<[u8]>;
 
-pub use codec::{Codec, Concatenated};
+pub use codec::{
+    BlockDecoder, BufferedDecoder, Codec, Concatenated, ConcatenatedDecoder, DecodeStep,
+    StreamDecoder, decode_body,
+};
 pub use document::{Document, Export};
 pub use drive_error::DriveError;
 pub use ledger::{Bind, Draft, ExportedItem, Ledger, Received, Signed};

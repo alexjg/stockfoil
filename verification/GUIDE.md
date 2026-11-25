@@ -140,7 +140,7 @@ Each chapter in [`spec.rs`](spec.rs) pairs 1-to-1 with the same chapter in
 
 ### Chapter 3: Untrusted Wire Authentication & Canonical Fragment Placement
 - **Guarantee:** Wrong `FormatId` is rejected; untrusted wire bytes + untrusted
-  `Codec::decode` must satisfy `bytes_authenticate` (hash equality + transitive
+  `Codec::decoder` (`StreamDecoder`) must satisfy `bytes_authenticate` (hash equality + transitive
   *same-author* Ed25519 coverage along explicit `valid_in_bundle_path` chains)
   before touching `History`; known commit metadata cannot be rewritten
   (`existing_members_match`); fragment boundaries must equal
@@ -214,7 +214,7 @@ Each chapter in [`spec.rs`](spec.rs) pairs 1-to-1 with the same chapter in
 | `Ledger::new`, `author_of`, `parents`, `view`, `ancestry`, `set_permissions` | `ledger/mod.rs` | `new_ledger`, `observe_commit`, `signed_view`, `query_ancestry` | Builder/iterator helpers (`with_limits`, `with_max_parked`, `heads`, `drafts`) in `ledger/mod.rs` |
 | `Ledger::begin_receive`, `begin_receive_with`, `Admission`, `Ledger::admit` | `ledger/mod.rs`, `admission/mod.rs`, `admission/verify/verifier_stream.rs`, `ledger/admit.rs` | `start_receive`, `verify_item`, `check_placement`, `offer_to_ledger` | 1-line `Ledger::admit` -> `admit_checked` forwarder in `ledger/mod.rs` |
 | `Ledger::commit`, `sign_drafts`, `attach_signature`, `export`, `export_item` | `ledger/mod.rs`, `ledger/sign.rs` | `publish_local_commit`, `sign_local`, `capture_export`, `deliver_export_delta` | 5-line `Unstaged` wrapper & `public_export_error` projection in `ledger/mod.rs` |
-| `Codec`, `Concatenated` | `codec.rs` | `codec_pair`, `concatenated_codecs_compatible` | Re-export in `lib.rs` |
+| `Codec`, `StreamDecoder`, `Concatenated`, `ConcatenatedDecoder`, `BlockDecoder`, `BufferedDecoder` | `codec.rs` | `codec_pair`, `concatenated_codecs_compatible`, `stream_round_trip` | Re-export in `lib.rs` |
 | `Document::new`, `commit`, `sign_drafts`, `attach_signature`, `receive`, `export`, `export_item`, `Export` | `document/mod.rs`, `document/receive.rs`, `document/stage.rs` | `new_document`, `commit_in_document`, `sign_document_drafts`, `receive_into_document`, `assemble_document_export`, `export_then_receive` | Thin method forwarders & `Error::Codec(e.to_string())` formatting in `document/mod.rs` |
 | `Materialization`, `Batch`, `Event`, `Checkpoint`, `ViewPoint` | `materialize/{core, batch, checkpoint, view}.rs`, `materialize/steps/*.rs` | `persist_and_restore_checkpoint`, `update_materialization` | `Applied::reject` String conversion in `materialize/feedback.rs`, `Checkpoint::rejected` iterator in `materialize/checkpoint.rs` |
 | `Replica<C, M>` (`new`, `commit`, `change`, `sign_drafts`, `receive`, `set_permissions`, `update`, `export`, `checkout`) | `replica.rs` + `Document` + `Materialization` | Composes `Document` contracts + `update_materialization` | 1-line `Ghost(budget)` forwarders (`receive`, `sign_drafts`, `change`) and constructors (`new`, `rebuild`, `checkout`, `export`) in `replica.rs` |

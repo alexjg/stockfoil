@@ -14,9 +14,9 @@ use std::hint::black_box;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use stockfoil::{
-    Author, Bind, CommitHash, Concatenated, DecodeStatus, Document, ExportCursor, FormatId,
+    Author, Bind, CommitHash, Concatenated, ConcatenatedDecoder, Document, ExportCursor, FormatId,
     History, ItemId, Ledger, Next, PayloadId, ReceiveOptions, Reply, Request, Signature, Signer,
-    WritePermission, WritePermissions,
+    StreamDecoder, WritePermission, WritePermissions,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -710,78 +710,8 @@ pub fn admit_streaming_item(
     opts.decode_capacity = read_chunk.max(64);
     let mut op = ledger.begin_receive_with(opts).expect("begin_receive_with");
 
-    struct ConcatStreamDecoder {
-        total_members: usize,
-        finished_members: usize,
-        len_buf: [u8; 8],
-        len_have: usize,
-        remaining: usize,
-        in_member: bool,
-    }
-    impl ConcatStreamDecoder {
-        fn new(members: usize) -> Self {
-            Self {
-                total_members: members,
-                finished_members: 0,
-                len_buf: [0; 8],
-                len_have: 0,
-                remaining: 0,
-                in_member: false,
-            }
-        }
-        fn step(&mut self, input: &[u8], out: &mut [u8]) -> (usize, usize, DecodeStatus) {
-            let mut consumed = 0usize;
-            let mut produced = 0usize;
-            loop {
-                if self.finished_members == self.total_members {
-                    return (consumed, produced, DecodeStatus::Finished);
-                }
-                if self.in_member {
-                    let take = self
-                        .remaining
-                        .min(input.len() - consumed)
-                        .min(out.len() - produced);
-                    out[produced..produced + take]
-                        .copy_from_slice(&input[consumed..consumed + take]);
-                    consumed += take;
-                    produced += take;
-                    self.remaining -= take;
-                    if self.remaining == 0 {
-                        self.in_member = false;
-                        self.finished_members += 1;
-                        return (consumed, produced, DecodeStatus::EndMember);
-                    }
-                    if produced == out.len() {
-                        return (consumed, produced, DecodeStatus::Working);
-                    }
-                    if consumed == input.len() {
-                        return (consumed, produced, DecodeStatus::NeedInput);
-                    }
-                } else {
-                    let need = 8 - self.len_have;
-                    let take = need.min(input.len() - consumed);
-                    self.len_buf[self.len_have..self.len_have + take]
-                        .copy_from_slice(&input[consumed..consumed + take]);
-                    self.len_have += take;
-                    consumed += take;
-                    if self.len_have == 8 {
-                        self.len_have = 0;
-                        self.remaining = u64::from_le_bytes(self.len_buf) as usize;
-                        if self.remaining == 0 {
-                            self.finished_members += 1;
-                            return (consumed, produced, DecodeStatus::EndMember);
-                        }
-                        self.in_member = true;
-                    } else {
-                        return (consumed, produced, DecodeStatus::NeedInput);
-                    }
-                }
-            }
-        }
-    }
-
-    let mut decoder: Option<ConcatStreamDecoder> = None;
-    let mut decode_buf = vec![0u8; read_chunk.max(64)];
+    let mut decoder: Option<ConcatenatedDecoder> = None;
+    let mut decode_buf = Vec::with_capacity(read_chunk.max(64));
 
     loop {
         match op.next() {
@@ -803,18 +733,19 @@ pub fn admit_streaming_item(
                 Request::Decode {
                     meta,
                     input,
+                    eof,
                     capacity,
-                    ..
                 } => {
-                    let dec = decoder.get_or_insert_with(|| ConcatStreamDecoder::new(meta.len()));
-                    let cap = capacity.min(decode_buf.len());
-                    let (consumed, produced, status) = dec.step(input, &mut decode_buf[..cap]);
+                    let dec = decoder.get_or_insert_with(|| ConcatenatedDecoder::new(meta.len()));
+                    let step = dec
+                        .step(input, eof, capacity, &mut decode_buf)
+                        .expect("concatenated stream decode");
                     op.reply(
                         ticket,
                         Reply::Decoded {
-                            consumed,
-                            output: &decode_buf[..produced],
-                            status,
+                            consumed: step.consumed,
+                            output: &decode_buf,
+                            status: step.status,
                         },
                     )
                     .expect("reply decoded");

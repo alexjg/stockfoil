@@ -12,7 +12,7 @@ mod index;
 mod storage;
 mod volume;
 
-pub use format::{BLOCK_BYTES, BodyDecoder, FORMAT};
+pub use format::{BLOCK_BYTES, FORMAT};
 pub use image::{DiskImage, Fault};
 pub use index::BlockIndex;
 pub use storage::{Region, Spool};
@@ -43,7 +43,7 @@ pub struct Buffers {
 }
 impl Buffers {
     pub(crate) fn validate(&self) -> Result<()> {
-        if self.read.is_empty() || self.decode.is_empty() {
+        if self.read.is_empty() || self.decode.capacity() == 0 {
             return Err(Error::Invalid("empty I/O buffer"));
         }
         Ok(())

@@ -21,7 +21,7 @@ use vstd::prelude::*;
 pub(crate) mod verus_proofs;
 #[cfg(verus_keep_ghost)]
 #[allow(unused_imports)]
-pub(crate) use verus_proofs::extend_decoded_prefix;
+pub use verus_proofs::extend_decoded_prefix;
 
 verus! {
 

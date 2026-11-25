@@ -1,4 +1,4 @@
-use crate::{BLOCK_BYTES, BodyDecoder, Buffers, Error, FORMAT, Result, Spool, reply, sync_dir};
+use crate::{BLOCK_BYTES, Buffers, Error, FORMAT, Result, Spool, reply, sync_dir};
 use ed25519_dalek::{Signer as _, SigningKey};
 use rusqlite::params;
 use std::{
@@ -12,6 +12,7 @@ use stockfoil::{
     Author, CommitHash, ExportCursor, ExportedItem, FormatId, ItemId, Ledger, Next, PayloadId,
     Received, Reply, Request, Signature, WritePermissions,
 };
+use stockfoil::{ConcatenatedDecoder, StreamDecoder};
 
 struct Staged {
     ids: Vec<PayloadId>,
@@ -336,7 +337,7 @@ impl Volume {
     ) -> Result<(stockfoil::Admission, Vec<PayloadId>)> {
         let mut options = self.ledger.receive_options();
         options.read_size = buffers.read.len();
-        options.decode_capacity = buffers.decode.len();
+        options.decode_capacity = buffers.decode.len().max(buffers.decode.capacity());
         let mut op = self.ledger.begin_receive_with(options)?;
         let mut decoder = None;
         let mut staging = None;
@@ -366,22 +367,24 @@ impl Volume {
                         capacity,
                     },
                 ) => {
-                    let decoder = decoder.get_or_insert_with(|| BodyDecoder::new(meta.len()));
-                    let (consumed, produced, status) =
-                        decoder.step(input, eof, &mut buffers.decode[..capacity])?;
-                    if cached.is_none() && status != stockfoil::DecodeStatus::Finished {
+                    let decoder =
+                        decoder.get_or_insert_with(|| ConcatenatedDecoder::new(meta.len()));
+                    let step = decoder
+                        .step(input, eof, capacity, &mut buffers.decode)
+                        .map_err(Error::Invalid)?;
+                    if cached.is_none() && step.status != stockfoil::DecodeStatus::Finished {
                         let current = staging.get_or_insert_with(|| self.spool.begin());
-                        self.spool.append(current, &buffers.decode[..produced])?;
-                        if status == stockfoil::DecodeStatus::EndMember {
+                        self.spool.append(current, &buffers.decode)?;
+                        if step.status == stockfoil::DecodeStatus::EndMember {
                             ids.push(self.spool.finish(staging.take().unwrap())?);
                         }
                     }
                     op.reply(
                         ticket,
                         Reply::Decoded {
-                            consumed,
-                            output: &buffers.decode[..produced],
-                            status,
+                            consumed: step.consumed,
+                            output: &buffers.decode,
+                            status: step.status,
                         },
                     )
                     .map_err(reply)?;

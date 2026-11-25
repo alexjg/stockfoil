@@ -13,28 +13,6 @@ pub(crate) open spec fn verified_offer(offer: &MemoryOffer) -> bool {
     &&& stream::completed(&*session.verified_view().unwrap(), *session.metadata().unwrap(), payload_bytes(offer.members@))
 }
 
-pub(super) open spec fn chunk_prefix(decoded: Seq<Arc<[u8]>>, member: usize, offset: usize) -> (Seq<Seq<u8>>, Seq<u8>) {
-    let bytes = payload_bytes(decoded);
-    (bytes.take(member as int), if member < bytes.len() { bytes[member as int].take(offset as int) } else { Seq::empty() })
-}
-
-pub(super) open spec fn chunk_valid(decoded: Seq<Arc<[u8]>>, member: usize, offset: usize) -> bool {
-    member <= decoded.len() && if member < decoded.len() { offset <= (*decoded[member as int])@.len() } else { offset == 0 }
-}
-
-pub(super) open spec fn cursor_matches(session: crate::admission::session::AdmissionSession, decoded: Option<Vec<Arc<[u8]>>>,
-    member: usize, offset: usize) -> bool
-{
-    match decoded {
-        Some(decoded) => {
-            &&& chunk_valid(decoded@, member, offset)
-            &&& session.metadata() is Some && decoded.len() == session.metadata().unwrap().member_count()
-            &&& session.decoded_prefix() == chunk_prefix(decoded@, member, offset)
-        },
-        None => member == 0 && offset == 0 && session.decoded_prefix() == (Seq::<Seq<u8>>::empty(), Seq::<u8>::empty()),
-    }
-}
-
 pub(crate) open spec fn memory_input_ready(fresh: Admission) -> bool {
     let session = fresh.driver_view().session_view();
     &&& fresh.transport_ready() && session.is_header()
