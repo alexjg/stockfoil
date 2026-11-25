@@ -35,7 +35,3 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }
 blake3 = "1.8.7"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand = "0.10.2"
-
-[[bench]]
-name = "history"
-harness = false

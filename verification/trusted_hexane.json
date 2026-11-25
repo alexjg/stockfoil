@@ -13,8 +13,8 @@
       "HEXANE-BOOLEAN-ENCODE-1"
     ],
     "dependencies": {
-      "Cargo.lock": "e8199347e94cf5e9a684464d9b7a863e128223f96b2a87c4f0bd5f4d996f4402",
-      "stockfoil/Cargo.toml": "82811c897b1c378f3b6454131e7114f2de53a8fc1f17c5049ccc42cf9074fe1b",
+      "Cargo.lock": "73c3db09c00f84dd5f8dcd492a2a28fe58c596e4285f2685b2e33d5aca8decbd",
+      "stockfoil/Cargo.toml": "4f7238c8b740fe6af9d02b90a31d1d5846445b83b2e274f3b8b90a52608eeea0",
       "verification/deps/Cargo.toml": "8530537ac2fd7c25dc940e0371901ac8b4ef002b30767184019c6f258d0c6c9b",
       "verification/deps/Cargo.lock": "272b03f0d8bde3097848034ad1e05d2165484add211bbc7dff5917daa1751774",
       "verification/deps/src/lib.rs": "5481e7a80935679a3e4a63c480f02455e0b668c244491c9fb4d74afc29138f17",

@@ -7,7 +7,7 @@
   scheduled node: O(records × concurrent chains). Cold materialization of 1M
   commits measured 255 ms versus 30 ms in insertion order; causal-difference
   enumeration measured 131 ms for 500k commits. Profile a clock-based readiness
-  test and compare with `cargo bench -p stockfoil --bench history`.
+  test and compare with `cargo run --release -p stockfoil-bench -- run --filter topology --output bench.json`.
 - [ ] **Cascading rejections.** `is_rejected` in `stockfoil/src/materialize.rs`
   checks ancestry against every cascading rejection for each planned record.
   Consider a tainted-history clock; test thousands of cascading rejections.

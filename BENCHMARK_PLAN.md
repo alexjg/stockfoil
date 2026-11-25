@@ -78,15 +78,15 @@ Each JSON file encodes an explicit transaction DAG (`numAgents`, `txns: [{ paren
   }
   ```
 
-| Trace | Regime | Txns | Keystrokes | Authors | Avg Concurrency | Graph Runs | What It Stresses in Stockfoil |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
-| **`S1`** | Sequential (`automerge-paper ×3`) | 32,193 | 779k | 1–2 | 0.00 | 1 | Baseline linear commit/fragment throughput & RLE wire columns |
-| **`S2`** | Sequential (`seph-blog1 ×3`) | 60,162 | 1,105k | 1 | 0.00 | 1 | Medium-scale linear history & checkpointing |
-| **`S3`** | Sequential (`egwalker ×1`) | 75,607 | 2,339k | 1–2 | 0.00 | 1 | Deep linear history (multi-level fragments, high delete churn) |
-| **`C1`** | Concurrent (`friendsforever ×25`) | 90,625 | 652k | 2 | 0.43 | 92,101 | Constant 2-way forks/merges; stresses `Clock` cache & fragment boundaries |
-| **`C2`** | Concurrent (`clownschool ×25`) | 102,650 | 608k | 2–3 | 0.44 | 133,626 | Highest merge density (134k runs); stresses canonical topological tie-breaking |
-| **`A1`** | Async / Git (`Node.js node.cc`) | 53,622 | 947k | 194 | 0.10 | 101 | 194 distinct authors; stresses author tables & `WritePermissions` maps |
-| **`A2`** | Async / Git (`Git Makefile ×2`) | 31,884 | 698k | 299 | **6.11** | 2,430 | **299 authors + wide long-lived branches**; stresses `Clock` chain width, multi-author certificates, and Keyhive frontier pruning |
+| Trace | Regime | Commits | Patches | Merges | Agents | What It Stresses in Stockfoil |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| **`S1`** | Sequential (`automerge-paper ×3`) | 166,296 (1/patch) | 166,296 | 0 | 1 | Deep linear commit/fragment throughput & RLE wire columns |
+| **`S2`** | Sequential (`seph-blog1 ×3`) | 67,620 (1/patch) | 67,620 | 0 | 1 | Medium-scale linear history & checkpointing |
+| **`S3`** | Sequential (`egwalker ×1`) | 84,635 (1/patch) | 84,635 | 0 | 1 | High-churn sequential history (multi-level fragments) |
+| **`C1`** | Concurrent (`friendsforever ×25`) | 93,151 | 146,075 | 56,450 | 2 | Constant 2-way forks/merges; stresses `Clock` cache & fragment boundaries |
+| **`C2`** | Concurrent (`clownschool ×25`) | 134,476 | 160,700 | 90,700 | 3 | Highest merge density (91k merges); stresses canonical topological tie-breaking |
+| **`A1`** | Async / Git (`Node.js node.cc`) | 955 | 53,622 | 46 | 204 | 204 distinct authors + large multi-patch commit payloads |
+| **`A2`** | Async / Git (`Git Makefile ×2`) | 3,210 | 31,912 | 1,532 | **375** | **375 authors + up to 9-parent merges**; stresses `Clock` width, multi-author certificates, and Keyhive frontier pruning |
 
 ### 3.2 Fast-Tier Slices vs. Slow-Tier Full Traces
 
@@ -185,25 +185,25 @@ Exercises wire encoding/decoding, incremental `ExportCursor` sync, streaming hos
 
 ### Group 4: `permissions/*` — Keyhive Write Frontiers & Permission Transitions
 Exercises Stockfoil's authorization model under realistic Keyhive group membership changes:
-- `permissions/frontier_cutoff_until/{trace}` (`sampled` + `memory`): On `C2` and `A2`, materialize the full history with `Unbounded` permissions, then restrict a prolific author (or top 10% of authors in `A2`) from `Unbounded` $\to$ `WritePermission::Until(midpoint_anchor)` after concurrent branches have merged. Measures `Materialization::plan` + `complete` latency, `Event::Retract` / surviving commit counts, and transient heap spike.
+- `permissions/frontier_cutoff_until/{trace}` (`sampled` + `memory`): On `C2` and `A2`, materialize the full history with `Unbounded` permissions, then restrict a prolific author (or top 10% of authors in `A2`) from `Unbounded` $\to$ `WritePermission::Bounded(vec![midpoint_anchor])` after concurrent branches have merged. Measures `Materialization::plan` + `complete` latency, `Event::Retract` / surviving commit counts, and transient heap spike.
 - `permissions/revoke_author_denied/{trace}` (`sampled` + `memory`): Transition an author from `Unbounded` $\to$ `WritePermission::Denied` on single-author (`S1`—full retraction) and multi-author concurrent (`C2`, `A2`—partial retraction interleaved with surviving authors).
-- `permissions/delayed_grant_catchup/{trace}` (`sampled` + `memory`): Admit an entire `C2` / `A2` export while half of the authors are omitted from `WritePermissions` (admitted into `History`, withheld from materialized view), then apply the Keyhive delegation update granting `Unbounded` / `Until(anchor)` and materialize the catch-up wave.
-- `permissions/large_frontier_map/{trace}` (`sampled` + `memory`): Populate `WritePermissions` across all 194 (`A1`) / 299 (`A2`) authors— plus a synthetic 1,000-rotated-device-key history—with a realistic mix of `Unbounded`, `Until(anchor)`, and `Denied` entries, benchmarking `history.ancestry` and incremental +10-commit `Materialization::plan`.
+- `permissions/delayed_grant_catchup/{trace}` (`sampled` + `memory`): Admit an entire `C2` / `A2` export while half of the authors are omitted from `WritePermissions` (admitted into `History`, withheld from materialized view), then apply the Keyhive delegation update granting `Unbounded` / `Bounded(frontier)` and materialize the catch-up wave.
+- `permissions/large_frontier_map/{trace}` (`sampled` + `memory`): Populate `WritePermissions` across all 194 (`A1`) / 299 (`A2`) authors— plus a synthetic 1,000-rotated-device-key history—with a realistic mix of `Unbounded`, `Bounded(frontier)`, and `Denied` entries, benchmarking `history.ancestry` and incremental +10-commit `Materialization::plan`.
 
 ### Group 5: `materialize/*` — Planner Modes, Checkpoints, View Switching & Rejections
 Exercises `Materialization` and `Replica` end-to-end:
-- `materialize/cold_plan_noop/{trace}` (`sampled` + `series` + `memory`): Cold `Materialization::plan` + `complete` (batch size 4,096) with `Applied::default()`, comparing `Follow::Working` vs. `Follow::Admitted`.
+- `materialize/cold_plan_noop/{trace}` (`sampled` + `series` + `memory`): Cold `Materialization::plan` + `complete` (batch size 4,096) with `Applied::default()`, comparing `Follow::Working` vs. `Follow::Signed`.
 - `materialize/cold_replica_text/{trace}` (`sampled` + `memory`): End-to-end `Replica<PayloadCodec, TextMaterializer>` applying actual positional text patches from `{S1, C1, A2}` and verifying `endContent` length, separating Stockfoil planner cost from realistic state-application cost.
 - `materialize/incremental_working_drafts/{trace}` (`sampled`): Base admitted history (`C2` / `A2`) + 500 optimistic unsigned local drafts under `Follow::Working`, followed by incoming remote signed bundles that merge concurrently.
 - `materialize/checkpoint_save_and_resume/{trace}` (`sampled` + `size` + `memory`): Serialize `Checkpoint::to_bytes` at 95% of `{S3, C2, A2}`, restore via `Materialization::resume`, and materialize the remaining 5% tail (recording `checkpoint_bytes` across 1-author linear vs. 299-author concurrent graphs).
-- `materialize/viewpoint_branch_switch/{trace}` (`sampled`): Switch a materializer between two divergent concurrent branch heads (`ViewPoint::At`) in `A2` and `bestiary/deep_fork`, measuring balanced `Retract` + `Apply` planning.
+- `materialize/viewpoint_branch_switch/{trace}` (`sampled`): Switch a materializer between two divergent concurrent branch heads (`Follow::Pinned`) in `A2` and `bestiary/deep_fork`, measuring balanced `Retract` + `Apply` planning.
 - `materialize/cascading_semantic_rejections/{trace}` (`sampled` + `series`): Materializer returns non-empty `Applied { rejected }` on selected commits (e.g. 1% or 1,000 invalid commits in `C1` / `S2`), forcing downstream causal descendants to be skipped—directly benchmarking `Materialization`'s cascading-rejection ancestry check from `TODO.md`.
 
 ### Group 6: `bestiary/*` — Synthetic Pathological & Boundary Topologies
 Small deterministic generators (`generators.rs`) isolating worst-case graph shapes:
 - `bestiary/fanout_fanin/{k_peers}x{m_commits}` (`k=32, m=500` in `Fast`; `k=64, m=1000` in `Slow`): $K$ offline peers diverge from a shared root, each authoring $M$ commits, then merge back (comparing binary-tree merge vs. wide multi-parent merge). Stresses `Clock` width, parent-table encoding, and topological scheduler heap.
 - `bestiary/deep_unmerged_fork/2x{n}` (`2x5000` in `Fast`; `2x25000` in `Slow`): Two long-lived offline branches that diverge for $N$ commits before merging; stresses `Ancestry::difference`, `ViewPoint` branch switching, and checkpoint size.
-- `bestiary/key_rotation_1k`: 100k commits across 1,000 sequential/overlapping device keys (`WritePermission::Until(rotation_commit)` per retired device key), modeling long-lived Keyhive device-key rotation.
+- `bestiary/key_rotation_1k`: 100k commits across 1,000 sequential/overlapping device keys (`WritePermission::Bounded(vec![rotation_commit])` per retired device key), modeling long-lived Keyhive device-key rotation.
 
 ---
 

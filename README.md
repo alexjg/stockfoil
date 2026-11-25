@@ -307,7 +307,7 @@ while let Some(mut batch) = checkout.plan(&ledger, 64)? {
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo doc -p stockfoil --no-deps --open
-cargo bench -p stockfoil --bench history
+cargo run --release -p stockfoil-bench -- run --output bench.json
 ./scripts/ci/test-package
 ```
 
