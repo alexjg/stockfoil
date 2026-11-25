@@ -9,7 +9,7 @@ pub(crate) fn total_data_entry(history: &mut History, hashes: &DistinctHashes, s
     requires old(history).admission_safe(),
 {
     let ghost before = *history;
-    let result = history.publish_reconstructed_members(hashes,shapes,ids);
+    let result = crate::history::received_handoff::publish_reconstructed_members(history, hashes,shapes,ids);
     match result {
         Err(_) => { assert(*history == before); },
         Ok(published) => {
@@ -56,13 +56,13 @@ pub(crate) fn checked_binding_and_new_member_handoff() {
     proof { reveal_with_fuel(received_dependencies::external_prefix,3); reveal_with_fuel(received_dependencies::row_external,3); }
     assert(received_dependencies::external_refs(shapes@) =~= Set::<CommitHash>::empty());
     assert(history.handoff_ready(hashes.contents(),shapes@,ids@));
-    let (members,indices)=history.publish_reconstructed_members(&hashes,&shapes,&ids).unwrap();
+    let (members,indices)=crate::history::received_handoff::publish_reconstructed_members(&mut history, &hashes,&shapes,&ids).unwrap();
     assert(members.len() == 2 && indices@.no_duplicates());
     assert(members@[0].payload == 11 && members@[1].payload == 12);
     assert(members@[0].newly_delivered && members@[1].newly_delivered);
-    let values=hashes.as_slice(); let needs_bind=history.has_undelivered(values); assert(!needs_bind);
+    let values=hashes.as_slice(); let needs_bind=crate::history::received_handoff::has_undelivered(&history, values); assert(!needs_bind);
     assert(history.handoff_ready(hashes.contents(),shapes@,Seq::empty()));
-    let (again,_)=history.publish_reconstructed_members(&hashes,&shapes,&[]).unwrap();
+    let (again,_)=crate::history::received_handoff::publish_reconstructed_members(&mut history, &hashes,&shapes,&[]).unwrap();
     assert(!again@[0].newly_delivered && !again@[1].newly_delivered);
     assert(again@[0].payload == 11 && again@[1].payload == 12);
 }

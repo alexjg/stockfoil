@@ -23,21 +23,25 @@ PURE_CARGO_FILES = {
 # re-exports, and #[cfg(not(verus_keep_ghost))] adapters) is SHA-256-pinned.
 PUBLIC_API_WIRING = PURE_CARGO_FILES | {
     'stockfoil/src/admission/mod.rs',
+    'stockfoil/src/admission/verify/mod.rs',
+    'stockfoil/src/history/export/mod.rs',
+    'stockfoil/src/history/graph/mod.rs',
+    'stockfoil/src/history/publish/mod.rs',
+    'stockfoil/src/history/walk/mod.rs',
+    'stockfoil/src/materialize/steps/mod.rs',
     'stockfoil/src/author.rs',
     'stockfoil/src/commit_hash.rs',
     'stockfoil/src/document/mod.rs',
     'stockfoil/src/drive_error.rs',
     'stockfoil/src/error.rs',
-    'stockfoil/src/history/commit_builder.rs',
+    'stockfoil/src/history/publish/commit_builder.rs',
     'stockfoil/src/history/core.rs',
     'stockfoil/src/history/data.rs',
-    'stockfoil/src/history/export_cursor.rs',
-    'stockfoil/src/history/export_item.rs',
+    'stockfoil/src/history/export/export_cursor.rs',
+    'stockfoil/src/history/export/export_item.rs',
     'stockfoil/src/history/mod.rs',
-    'stockfoil/src/history/publication.rs',
-    'stockfoil/src/history/tree.rs',
+    'stockfoil/src/history/graph/tree.rs',
     'stockfoil/src/ledger/mod.rs',
-    'stockfoil/src/ledger/sign.rs',
     'stockfoil/src/materialize/checkpoint.rs',
     'stockfoil/src/materialize/feedback.rs',
     'stockfoil/src/materialize/mod.rs',
@@ -263,7 +267,7 @@ def audit(root):
         if set(dependencies) != {
             'stockfoil/src/author.rs',
             'stockfoil/src/commit_hash.rs',
-            'stockfoil/src/history/clock.rs',
+            'stockfoil/src/history/graph/clock.rs',
         }:
             raise ValueError('The key-model dependency allowlist changed; review the audit policy too')
         for dependency, digest in dependencies.items():

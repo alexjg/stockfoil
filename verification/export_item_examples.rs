@@ -27,7 +27,7 @@ pub(crate) fn capture_ack_and_reconstruct(captured: &History, current: &History,
     ensures current.export_plan_ready(&out.0), current.export_item_outcome(&out.0, i, out.1),
 {
     proof { captured.attested_core_facts(); }
-    let mut plan = captured.capture_compact(cursor);
+    let mut plan = crate::history::export_plan::capture_compact(&captured, cursor);
     if i < plan.len() {
         let ghost prior = plan;
         plan.acknowledge(i).unwrap();

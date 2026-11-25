@@ -48,6 +48,35 @@ impl ViewPoint {
     pub fn heads(&self) -> (out: &[CommitHash]) ensures out@ == self.heads_view(), { &self.heads }
 
     pub fn write_permissions(&self) -> (out: &WritePermissions) ensures *out == self.permissions_view(), { &self.write_permissions }
+
+    pub(crate) fn encode_into(&self, out: &mut Vec<u8>)
+        ensures exists|bytes: Seq<u8>| view_encoded(self,bytes) && final(out)@ == old(out)@+bytes,
+    {
+        let ghost prefix = out@;
+        encode_hashes(out,&self.heads);
+        let ghost before = out@;
+        crate::wire::permission_map_codec::encode(out,&self.write_permissions);
+        proof {
+            let tail = choose|bytes: Seq<u8>| maps::encoded(&self.write_permissions,bytes) && out@ == before+bytes;
+            let bytes = encoded_hashes(self.heads@)+tail;
+            assert(view_encoded(self,bytes));
+            assert(out@ == prefix+bytes);
+        }
+    }
+
+    pub(crate) fn decode_from(r: &mut Reader<'_>) -> (out: Result<Self,Error>)
+        ensures match out {
+            Ok(view) => view_parse(old(r).unread()) == Some((view_data(&view),final(r).unread())),
+            Err(e) => e is Malformed && view_parse(old(r).unread()) is None,
+        },
+    {
+        proof { reveal(view_parse); }
+        let ghost bytes = r.unread();
+        let heads = r.hashes()?;
+        proof { hashes_match(heads@,bytes); }
+        let write_permissions = crate::wire::permission_map_codec::decode(r)?;
+        Ok(Self { heads,write_permissions })
+    }
 }
 
 impl Default for ViewPoint {
@@ -81,68 +110,7 @@ impl MaterializationCursor {
     pub fn delivery_heads(&self) -> (out: &[CommitHash]) ensures out@ == self.delivery_view(), { &self.delivery_heads }
 
     pub fn view_point(&self) -> (out: &ViewPoint) ensures *out == self.target_view(), { &self.view_point }
-}
 
-impl Default for MaterializationCursor {
-    fn default() -> (out: Self)
-        ensures out.delivery_view().len() == 0, out.target_view().heads_view().len() == 0,
-            out.target_view().permissions_view().authors().is_empty(), out.target_view().permissions_view().fallback() is Denied,
-    { Self { delivery_heads: Vec::new(), view_point: ViewPoint::default() } }
-}
-
-impl Clone for MaterializationCursor {
-    fn clone(&self) -> (out: Self) ensures out.same(self),
-    { Self { delivery_heads: self.delivery_heads.clone(), view_point: self.view_point.clone() } }
-}
-
-impl Eq for ViewPoint {}
-
-impl PartialEq for ViewPoint {
-    fn eq(&self, other: &Self) -> (out: bool) ensures out == self.same(other),
-    { crate::write_permission::same_heads(&self.heads, &other.heads) && self.write_permissions == other.write_permissions }
-}
-
-impl Eq for MaterializationCursor {}
-
-impl PartialEq for MaterializationCursor {
-    fn eq(&self, other: &Self) -> (out: bool) ensures out == self.same(other),
-    { crate::write_permission::same_heads(&self.delivery_heads, &other.delivery_heads) && self.view_point == other.view_point }
-}
-
-broadcast use {vstd::seq::group_seq_lemmas, vstd::seq_lib::group_seq_properties};
-
-impl ViewPoint {
-    pub(crate) fn encode_into(&self, out: &mut Vec<u8>)
-        ensures exists|bytes: Seq<u8>| view_encoded(self,bytes) && final(out)@ == old(out)@+bytes,
-    {
-        let ghost prefix = out@;
-        encode_hashes(out,&self.heads);
-        let ghost before = out@;
-        crate::wire::permission_map_codec::encode(out,&self.write_permissions);
-        proof {
-            let tail = choose|bytes: Seq<u8>| maps::encoded(&self.write_permissions,bytes) && out@ == before+bytes;
-            let bytes = encoded_hashes(self.heads@)+tail;
-            assert(view_encoded(self,bytes));
-            assert(out@ == prefix+bytes);
-        }
-    }
-
-    pub(crate) fn decode_from(r: &mut Reader<'_>) -> (out: Result<Self,Error>)
-        ensures match out {
-            Ok(view) => view_parse(old(r).unread()) == Some((view_data(&view),final(r).unread())),
-            Err(e) => e is Malformed && view_parse(old(r).unread()) is None,
-        },
-    {
-        proof { reveal(view_parse); }
-        let ghost bytes = r.unread();
-        let heads = r.hashes()?;
-        proof { hashes_match(heads@,bytes); }
-        let write_permissions = crate::wire::permission_map_codec::decode(r)?;
-        Ok(Self { heads,write_permissions })
-    }
-}
-
-impl MaterializationCursor {
     /// Deterministic, versioned encoding of completed delivery and visibility progress.
     pub fn to_bytes(&self) -> (out: Vec<u8>)
         ensures Self::decode_model(out@) == Some(self.codec_data()), self.encoding_matches(out@),
@@ -195,6 +163,38 @@ impl MaterializationCursor {
         Ok(Self { delivery_heads,view_point })
     }
 }
+
+impl Default for MaterializationCursor {
+    fn default() -> (out: Self)
+        ensures out.delivery_view().len() == 0, out.target_view().heads_view().len() == 0,
+            out.target_view().permissions_view().authors().is_empty(), out.target_view().permissions_view().fallback() is Denied,
+    { Self { delivery_heads: Vec::new(), view_point: ViewPoint::default() } }
+}
+
+impl Clone for MaterializationCursor {
+    fn clone(&self) -> (out: Self) ensures out.same(self),
+    { Self { delivery_heads: self.delivery_heads.clone(), view_point: self.view_point.clone() } }
+}
+
+impl Eq for ViewPoint {}
+
+impl PartialEq for ViewPoint {
+    fn eq(&self, other: &Self) -> (out: bool) ensures out == self.same(other),
+    { crate::write_permission::same_heads(&self.heads, &other.heads) && self.write_permissions == other.write_permissions }
+}
+
+impl Eq for MaterializationCursor {}
+
+impl PartialEq for MaterializationCursor {
+    fn eq(&self, other: &Self) -> (out: bool) ensures out == self.same(other),
+    { crate::write_permission::same_heads(&self.delivery_heads, &other.delivery_heads) && self.view_point == other.view_point }
+}
+
+broadcast use {vstd::seq::group_seq_lemmas, vstd::seq_lib::group_seq_properties};
+
+
+
+
 
 } // verus!
 

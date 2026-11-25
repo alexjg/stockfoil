@@ -223,14 +223,14 @@ fn select(history: &History, head: CommitHash, level: usize) -> (out: (FragmentR
 {
     proof { history.representation(); history.topology.established(); history.topology.hash_facts(); }
     let idx = history.topology.by_hash().delivered(&head);
-    let boundary = history.fragment_boundary_hashes(idx, level);
+    let boundary = crate::history::fragment_selection::fragment_boundary_hashes(&history, idx, level);
     proof {
         assert forall|hash:CommitHash| boundary@.contains(hash) implies history.known(hash) by {
             fragment::stop_known(history, idx, level, hash);
         }
     }
     let limits = boundary_indices(history, &boundary);
-    let members = history.fragment_members(idx, &limits);
+    let members = crate::history::fragment_selection::fragment_members(&history, idx, &limits);
     let range = FragmentRange { head, boundary };
     proof {
         history.members_hash_form(idx, level, limits@, range.boundary@, members@);

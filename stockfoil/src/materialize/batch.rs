@@ -108,6 +108,44 @@ impl Batch {
     pub fn len(&self) -> (out: usize) ensures out == self.events_view().len(), { self.events.len() }
 
     pub fn is_empty(&self) -> (out: bool) ensures out == (self.events_view().len() == 0), { self.events.is_empty() }
+
+    /// Resolve payloads in event order without consuming the completion token.
+    pub fn resolve<P>(&self, mut f: impl FnMut(PayloadId) -> P) -> (out: Vec<Event<P>>)
+        requires forall|i: int| 0 <= i < self.events_view().len()
+            && payload(self.events_view()[i]) is Some ==> f.requires((payload(self.events_view()[i]).unwrap(),)),
+        ensures out.len() == self.events_view().len(),
+            forall|i: int| 0 <= i < out.len() ==> mapped(self.events_view()[i], #[trigger] out[i].view(), |p: PayloadId, q: P| f.ensures((p,), q)),
+    {
+        let ghost original_f = f;
+        let events = self.events();
+        let mut out: Vec<Event<P>> = Vec::new();
+        let mut i = 0;
+        while i < events.len()
+            invariant i <= events.len(), out.len() == i,
+                event_views(events@) == self.events_view(),
+                forall|j: int| 0 <= j < self.events_view().len()
+                    && payload(self.events_view()[j]) is Some ==> f.requires((payload(self.events_view()[j]).unwrap(),)),
+                forall|p: PayloadId, q: P| f.ensures((p,), q) == original_f.ensures((p,), q),
+                forall|j: int| 0 <= j < i ==> mapped(self.events_view()[j], #[trigger] out[j].view(), |p: PayloadId, q: P| f.ensures((p,), q)),
+            decreases events.len() - i,
+        {
+            let event = clone_event(&events[i]);
+            assert(event.view() == self.events_view()[i as int]);
+            assert(payload(event.view()) matches Some(p) ==> f.requires((p,)));
+            let mapped_event = match event {
+                Event::Reset => Event::Reset,
+                Event::Deliver { hash, author, parents, payload, active } => Event::Deliver {
+                    hash, author, parents, payload: f(payload), active,
+                },
+                Event::Activate { hash } => Event::Activate { hash },
+                Event::Retract { hash } => Event::Retract { hash },
+                Event::Payload { hash, payload } => Event::Payload { hash, payload: f(payload) },
+            };
+            out.push(mapped_event);
+            i += 1;
+        }
+        out
+    }
 }
 
 pub(crate) fn clone_event(event: &Event<PayloadId>) -> (out: Event<PayloadId>) ensures out.view() == event.view(),
@@ -269,45 +307,7 @@ impl<P> Event<P> {
     }
 }
 
-impl Batch {
-    /// Resolve payloads in event order without consuming the completion token.
-    pub fn resolve<P>(&self, mut f: impl FnMut(PayloadId) -> P) -> (out: Vec<Event<P>>)
-        requires forall|i: int| 0 <= i < self.events_view().len()
-            && payload(self.events_view()[i]) is Some ==> f.requires((payload(self.events_view()[i]).unwrap(),)),
-        ensures out.len() == self.events_view().len(),
-            forall|i: int| 0 <= i < out.len() ==> mapped(self.events_view()[i], #[trigger] out[i].view(), |p: PayloadId, q: P| f.ensures((p,), q)),
-    {
-        let ghost original_f = f;
-        let events = self.events();
-        let mut out: Vec<Event<P>> = Vec::new();
-        let mut i = 0;
-        while i < events.len()
-            invariant i <= events.len(), out.len() == i,
-                event_views(events@) == self.events_view(),
-                forall|j: int| 0 <= j < self.events_view().len()
-                    && payload(self.events_view()[j]) is Some ==> f.requires((payload(self.events_view()[j]).unwrap(),)),
-                forall|p: PayloadId, q: P| f.ensures((p,), q) == original_f.ensures((p,), q),
-                forall|j: int| 0 <= j < i ==> mapped(self.events_view()[j], #[trigger] out[j].view(), |p: PayloadId, q: P| f.ensures((p,), q)),
-            decreases events.len() - i,
-        {
-            let event = clone_event(&events[i]);
-            assert(event.view() == self.events_view()[i as int]);
-            assert(payload(event.view()) matches Some(p) ==> f.requires((p,)));
-            let mapped_event = match event {
-                Event::Reset => Event::Reset,
-                Event::Deliver { hash, author, parents, payload, active } => Event::Deliver {
-                    hash, author, parents, payload: f(payload), active,
-                },
-                Event::Activate { hash } => Event::Activate { hash },
-                Event::Retract { hash } => Event::Retract { hash },
-                Event::Payload { hash, payload } => Event::Payload { hash, payload: f(payload) },
-            };
-            out.push(mapped_event);
-            i += 1;
-        }
-        out
-    }
-}
+
 
 } // verus!
 

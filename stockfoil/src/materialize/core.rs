@@ -161,7 +161,7 @@ impl Materialization {
 
     pub fn is_current(&self, ledger: &Ledger) -> (out: bool)
         ensures out == self.current(ledger),
-    { self.is_current_checked(ledger) }
+    { crate::materialize::plan::is_current_checked(self, ledger) }
 
     /// Plan at most `budget` source records (a reset consumes one slot).
     /// Payload bytes stay in your storage. Zero budget is an error.
@@ -174,7 +174,7 @@ impl Materialization {
                 old(self).owner_view() is Some && old(self).owner_view().unwrap() != ledger.history_view().history_id(),
             final(self).plan_outcome(old(self), ledger, budget, out),
             final(self).plan_errors(old(self), ledger, budget, out),
-    { self.plan_checked(ledger, budget) }
+    { crate::materialize::plan::plan_checked(self, ledger, budget) }
 
     /// Record a batch's effects, returning correction/payload follow-ups until
     /// the checkpoint is safe to save.
@@ -188,7 +188,7 @@ impl Materialization {
             old(self).source_consistent() && (out matches Err(Error::Poisoned)) ==> old(self).poisoned_view(),
             final(self).completion_outcome(old(self), ledger, &batch, &applied, out),
             final(self).completion_errors(old(self), ledger, &batch, &applied, out),
-    { self.complete_checked(ledger, batch, applied) }
+    { crate::materialize::complete::complete_checked(self, ledger, batch, applied) }
 
     /// State already reflects this local draft. Validate its exact stored metadata,
     /// parent-head set, unchanged policy, sole new delivery and authorization.
@@ -198,7 +198,7 @@ impl Materialization {
             old(self).source_consistent() ==> final(self).source_consistent(),
             final(self).local_outcome(old(self), ledger, draft, out),
             out is Ok ==> final(self).current(ledger) && final(self).dirty_view(),
-    { self.mark_local_checked(ledger, draft) }
+    { crate::materialize::local::mark_local_checked(self, ledger, draft) }
 
     /// In-memory convenience: apply one planned source batch and all its
     /// follow-ups, then checkpoint the state.
@@ -210,7 +210,7 @@ impl Materialization {
             old(self).source_consistent() ==> final(self).source_consistent(),
             final(self).step_outcome(old(self), document, *old(state), *final(state), budget, out),
             final(self).step_status(old(self), document, budget, out),
-    { self.step_checked(document, state, budget) }
+    { crate::materialize::step::step_checked(self, document, state, budget) }
 
     /// Apply and checkpoint steps until current, reporting their cumulative activity.
     pub fn update<C, M: Materializer>(&mut self, document: &Document<C>, state: &mut M) -> (out: Result<Progress, DriveError<M::Error>>)
@@ -223,7 +223,7 @@ impl Materialization {
             out is Ok ==> final(self).current(&document.ledger_view()) && !final(self).dirty_view()
                 && out->Ok_0.heads_before@ == old(self).checkpoint_view().cursor_view().target_view().heads_view()
                 && out->Ok_0.heads_after@ == final(self).checkpoint_view().cursor_view().target_view().heads_view(),
-    { self.update_checked(document, state) }
+    { crate::materialize::update::update_checked(self, document, state) }
 
     /// Edit locally without echoing the commit to this state.
     pub fn change<C, M: Materializer, E>(&mut self, document: &mut Document<C>, state: &mut M,
@@ -235,7 +235,7 @@ impl Materialization {
             old(self).source_consistent() ==> final(self).source_consistent(),
             final(self).change_outcome(old(self), final(document), old(document), *old(state), *final(state), edit, out),
             (out matches Ok(Some(_))) ==> final(self).current(&final(document).ledger_view()) && final(self).dirty_view(),
-    { self.change_checked(document, state, edit) }
+    { crate::materialize::change::change_checked(self, document, state, edit) }
 }
 
 } // verus!

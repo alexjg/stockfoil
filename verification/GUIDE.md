@@ -206,19 +206,19 @@ Each chapter in [`spec.rs`](spec.rs) pairs 1-to-1 with the same chapter in
 
 | Public API type & methods | Verified implementation (`stockfoil/src/`) | Refinement contract in `api_contracts.rs` | Unverified `#[cfg(not(verus_keep_ghost))]` surface (`public_api_wiring.json`) |
 | --- | --- | --- | --- |
-| `History::new`, `is_admitted`, `is_ancestor`, `epoch` | `history/core.rs`, `history/admission_state.rs`, `history/publication.rs` | `empty_history`, `observe_commit`, `observe_strict_ancestor` | Simple iterators (`lookup`, `parents`, `heads`, `drafts`, `traverse`) in `history/core.rs` |
-| `History::begin_commit`, `CommitBuilder`, `publish_commit`, `sign` | `history/core.rs`, `history/commit_builder.rs`, `history/publication.rs`, `history/draft_admission.rs` | `build_local_commit`, `publish_local_commit`, `check_commit_signature`, `sign_local` | None (`pub fn` directly inside `verus!`) |
-| `History::ancestry`, `commits_since`, `Ancestry`, `Commits` | `history/core.rs`, `history/captured.rs`, `history/commits.rs`, `history/canonical_order.rs` | `query_ancestry` (`spec::selected_view_agrees`) | Re-exports in `history/mod.rs` |
-| `History::export`, `export_item`, `ExportPlan`, `ExportCursor` | `history/core.rs`, `history/replay_delta.rs`, `history/export_plan.rs`, `history/export_item.rs`, `history/export_cursor.rs` | `retained_replay_order`, `capture_export`, `acknowledge_export_slot`, `persist_and_restore_cursor` | `from_items` / `items` iterators (`history/export_cursor.rs`), `encode_header` (`history/export_item.rs`) |
-| `History::check_payload` (`PayloadCheck`), `History::decode_item` (`DecodeItem`) | **Not Verus-verified** (`#[cfg(not(verus_keep_ghost))]` in `history/commit_builder.rs` and `decode.rs`) | Out of Verus scope | Pinned in `public_api_wiring.json` + tested by Cargo unit & fuzz suites |
+| `History::new`, `is_admitted`, `is_ancestor`, `epoch` | `history/core.rs`, `history/publish/{admission_state, publication}.rs` | `empty_history`, `observe_commit`, `observe_strict_ancestor` | Simple iterators (`lookup`, `parents`, `heads`, `drafts`, `traverse`) in `history/core.rs` |
+| `History::begin_commit`, `CommitBuilder`, `publish_commit`, `sign` | `history/core.rs`, `history/publish/{commit_builder, publication, draft_admission}.rs` | `build_local_commit`, `publish_local_commit`, `check_commit_signature`, `sign_local` | None (`pub fn` directly inside `verus!`) |
+| `History::ancestry`, `commits_since`, `Ancestry`, `Commits` | `history/core.rs`, `history/graph/captured.rs`, `history/walk/{commits.rs, verus_proofs/canonical_order.rs}` | `query_ancestry` (`spec::selected_view_agrees`) | Re-exports in `history/mod.rs` |
+| `History::export`, `export_item`, `ExportPlan`, `ExportCursor` | `history/core.rs`, `history/export/{replay_delta, export_plan, export_item, export_cursor}.rs` | `retained_replay_order`, `capture_export`, `acknowledge_export_slot`, `persist_and_restore_cursor` | `from_items` / `items` iterators (`history/export/export_cursor.rs`), `encode_header` (`history/export/export_item.rs`) |
+| `History::check_payload` (`PayloadCheck`), `History::decode_item` (`DecodeItem`) | **Not Verus-verified** (`#[cfg(not(verus_keep_ghost))]` in `history/publish/commit_builder.rs` and `decode.rs`) | Out of Verus scope | Pinned in `public_api_wiring.json` + tested by Cargo unit & fuzz suites |
 | `Ledger::new`, `author_of`, `parents`, `view`, `ancestry`, `set_permissions` | `ledger/mod.rs` | `new_ledger`, `observe_commit`, `signed_view`, `query_ancestry` | Builder/iterator helpers (`with_limits`, `with_max_parked`, `heads`, `drafts`) in `ledger/mod.rs` |
-| `Ledger::begin_receive`, `begin_receive_with`, `Admission`, `Ledger::admit` | `ledger/mod.rs`, `admission/mod.rs`, `admission/verifier_stream.rs`, `ledger/admit.rs` | `start_receive`, `verify_item`, `check_placement`, `offer_to_ledger` | 1-line `Ledger::admit` -> `admit_checked` forwarder in `ledger/mod.rs` |
+| `Ledger::begin_receive`, `begin_receive_with`, `Admission`, `Ledger::admit` | `ledger/mod.rs`, `admission/mod.rs`, `admission/verify/verifier_stream.rs`, `ledger/admit.rs` | `start_receive`, `verify_item`, `check_placement`, `offer_to_ledger` | 1-line `Ledger::admit` -> `admit_checked` forwarder in `ledger/mod.rs` |
 | `Ledger::commit`, `sign_drafts`, `attach_signature`, `export`, `export_item` | `ledger/mod.rs`, `ledger/sign.rs` | `publish_local_commit`, `sign_local`, `capture_export`, `deliver_export_delta` | 5-line `Unstaged` wrapper & `public_export_error` projection in `ledger/mod.rs` |
 | `Codec`, `Concatenated` | `codec.rs` | `codec_pair`, `concatenated_codecs_compatible` | Re-export in `lib.rs` |
 | `Document::new`, `commit`, `sign_drafts`, `attach_signature`, `receive`, `export`, `export_item`, `Export` | `document/mod.rs`, `document/receive.rs`, `document/stage.rs` | `new_document`, `commit_in_document`, `sign_document_drafts`, `receive_into_document`, `assemble_document_export`, `export_then_receive` | Thin method forwarders & `Error::Codec(e.to_string())` formatting in `document/mod.rs` |
-| `Materialization`, `Batch`, `Event`, `Checkpoint`, `ViewPoint` | `materialize/{core, batch, checkpoint, view, plan, complete, step, update, local, change, edit}.rs` | `persist_and_restore_checkpoint`, `update_materialization` | `Applied::reject` String conversion in `materialize/feedback.rs`, `Checkpoint::rejected` iterator in `materialize/checkpoint.rs` |
+| `Materialization`, `Batch`, `Event`, `Checkpoint`, `ViewPoint` | `materialize/{core, batch, checkpoint, view}.rs`, `materialize/steps/*.rs` | `persist_and_restore_checkpoint`, `update_materialization` | `Applied::reject` String conversion in `materialize/feedback.rs`, `Checkpoint::rejected` iterator in `materialize/checkpoint.rs` |
 | `Replica<C, M>` (`new`, `commit`, `change`, `sign_drafts`, `receive`, `set_permissions`, `update`, `export`, `checkout`) | `replica.rs` + `Document` + `Materialization` | Composes `Document` contracts + `update_materialization` | 1-line `Ghost(budget)` forwarders (`receive`, `sign_drafts`, `change`) and constructors (`new`, `rebuild`, `checkout`, `export`) in `replica.rs` |
-| `stockfoil::sedimentree::describe` | `history/export_metadata.rs` | `describe_export` | Calls `sedimentree_core::LooseCommit::new` / `Fragment::new` in `sedimentree.rs` |
+| `stockfoil::sedimentree::describe` | `history/export/export_metadata.rs` | `describe_export` | Calls `sedimentree_core::LooseCommit::new` / `Fragment::new` in `sedimentree.rs` |
 
 ### Host & caller preconditions at the integration boundary
 
@@ -260,7 +260,7 @@ Each chapter in [`spec.rs`](spec.rs) pairs 1-to-1 with the same chapter in
    - **Rust `std` — 48 contracts** ([`stdlib.rs`](../stockfoil/src/trusted/stdlib.rs),
      [`trusted_stdlib.json`](trusted_stdlib.json)): `BTreeMap` iterators,
      sorting/dedup, pinned key `Ord`/`Hash` laws (`author.rs`, `commit_hash.rs`,
-     `history/clock.rs`), `Arc` slices, and `OnceLock`/`AtomicU64`.
+     `history/graph/clock.rs`), `Arc` slices, and `OnceLock`/`AtomicU64`.
 3. **Lockfile parity:** `check_trusted.py` verifies `Cargo.lock` and
    `verification/deps/Cargo.lock` resolve identical registry versions and
    checksums.
@@ -303,9 +303,9 @@ Run from `stockfoil/` (revert experiments afterward with `jj restore`):
      re-run step 2 -> Verus fails immediately.
 4. **Test production-code & audit enforcement:**
    - Comment out `verify_strict` in
-     [`stockfoil/src/admission/signature_check.rs`](../stockfoil/src/admission/signature_check.rs)
-     and run `--verify-only-module admission::signature_check` -> Verus rejects
-     the broken Rust code.
+     [`stockfoil/src/admission/verify/signature_check.rs`](../stockfoil/src/admission/verify/signature_check.rs)
+     and run `--verify-only-module admission::verify::signature_check` -> Verus
+     rejects the broken Rust code.
    - Add `use crate::history::History;` to `verification/spec.rs` or
      `proof { assume(false); }` to `verification/spec_refinement.rs` and run
      `python3 verification/check_trusted.py` -> fails closed immediately.

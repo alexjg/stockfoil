@@ -5,7 +5,7 @@ use crate::{error::Error, author::Author, commit_hash::CommitHash, history::Hist
 verus! {
 
 pub(crate) fn arbitrary_preparation(history:&History,author:Author,parents:Vec<CommitHash>,digest:CommitHash) {
-    let result = history.prepare_metadata(author,parents);
+    let result = crate::history::publication::prepare_metadata(&history, author,parents);
     match result {
         Err(e) => { assert(e matches Error::MissingParent(h) && history.first_missing(parents@,h)); },
         Ok(metadata) => {
@@ -45,7 +45,7 @@ pub(crate) fn signing_tracks_public_hash(mut prepared:Prepared,replacement:Commi
 pub(crate) fn constructed_parent_selection(format:crate::meta::FormatId,author:Author,root:CommitHash,digest:CommitHash) {
     let mut history = History::new();
     proof { history.empty_facts(); history.representation(); history.head_set_facts(); }
-    let metadata = history.prepare_metadata(author,Vec::new()).unwrap();
+    let metadata = crate::history::publication::prepare_metadata(&history, author,Vec::new()).unwrap();
     let prepared = metadata.finish(root);
     let ghost empty = history;
     let result = history.publish_commit(prepared,31);

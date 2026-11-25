@@ -10,21 +10,21 @@ pub mod write_permission;
 #[cfg(not(stockfoil_stdlib))]
 #[path = "."]
 pub mod history {
-    #[path = "../stockfoil/src/history/ancestry_walk.rs"]
+    #[path = "../stockfoil/src/history/graph/ancestry_walk.rs"]
     pub mod ancestry_walk;
-    #[path = "../stockfoil/src/history/chain_selection.rs"]
+    #[path = "../stockfoil/src/history/graph/chain_selection.rs"]
     pub mod chain_selection;
-    #[path = "../stockfoil/src/history/chain_tables.rs"]
+    #[path = "../stockfoil/src/history/graph/chain_tables.rs"]
     pub mod chain_tables;
-    #[path = "../stockfoil/src/history/clock.rs"]
+    #[path = "../stockfoil/src/history/graph/clock.rs"]
     pub mod clock;
-    #[path = "../stockfoil/src/history/difference.rs"]
+    #[path = "../stockfoil/src/history/graph/difference.rs"]
     pub mod difference;
-    #[path = "../stockfoil/src/history/events.rs"]
+    #[path = "../stockfoil/src/history/walk/events.rs"]
     pub mod events;
-    #[path = "../stockfoil/src/history/storage.rs"]
+    #[path = "../stockfoil/src/history/graph/storage.rs"]
     pub mod storage;
-    #[path = "../stockfoil/src/history/tree.rs"]
+    #[path = "../stockfoil/src/history/graph/tree.rs"]
     pub mod tree;
 }
 

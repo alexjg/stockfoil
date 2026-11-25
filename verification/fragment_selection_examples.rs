@@ -14,7 +14,7 @@ pub(crate) fn actual_boundary_matches_stop_model(history: &History, head: NodeId
         storage::parents(history.topology.nodes_view()[head@ as int], history.topology.ids_view()).len()
             + history.topology.ids_view().len() <= usize::MAX,
 {
-    let boundary = history.fragment_boundary(head, level);
+    let boundary = crate::history::fragment_selection::fragment_boundary(&history, head, level);
     assert forall|n: NodeIdx| boundary@.contains(n) == model::boundary_index(history, head, level, n@ as int) by {}
 }
 
@@ -25,7 +25,7 @@ pub(crate) fn actual_members_match_inclusive_history_difference(
     requires history.topology.valid(), head@ < history.topology.nodes_view().len(),
         forall|i: int| 0 <= i < boundary.len() ==> boundary@[i]@ < history.topology.nodes_view().len(),
 {
-    let members = history.fragment_members(head, boundary);
+    let members = crate::history::fragment_selection::fragment_members(&history, head, boundary);
     proof { history.representation(); history.topology.hash_facts(); history.topology.parent_graph_facts(); }
     assert forall|n: NodeIdx| members@.contains(n) == model::member_index(history, head, boundary@, n@ as int) by {}
 }

@@ -19,21 +19,13 @@
 //! NeedHistory  atomic publication                       (History::advance)
 //! ```
 pub(crate) mod body;
-pub(crate) mod coverage_bits;
-pub(crate) mod coverage_index;
-pub(crate) mod coverage_output;
-pub(crate) mod coverage_run;
 pub(crate) mod driver;
 pub(crate) mod io;
-pub(crate) mod member_hashes;
-pub(crate) mod received_hashing;
 pub(crate) mod session;
-pub(crate) mod signature_check;
-pub(crate) mod signature_rows;
 pub(crate) mod ticket_allocator;
-pub(crate) mod verifier_evidence;
-pub(crate) mod verifier_stream;
-pub(crate) mod verifier_structure;
+pub(crate) mod verify;
+
+pub(crate) use verify::*;
 
 pub use body::DecodeStatus;
 pub use io::{Counts, Reply, ReplyError, Ticket};

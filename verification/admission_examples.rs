@@ -78,7 +78,7 @@ pub(crate) fn marking_preserves_metadata(history: &mut History,idx: NodeIdx)
     let ghost before = *history;
     proof { history.representation(); }
     let hash = history.topology.nodes()[idx.index()].hash;
-    history.admit_node(idx);
+    crate::history::admission_state::admit_node(history, idx);
     assert(history.admission_safe());
     proof { history.representation(); before.representation(); }
     assert(history.read_state() == before.read_state());
@@ -109,7 +109,7 @@ pub(crate) fn nonempty_frontier() {
     assert(history.admitted_hashes().is_empty());
     assert(history.graph_view()[0] =~= ISet::<int>::empty());
     assert(history.parents_admitted(root));
-    history.admit_node(root);
+    crate::history::admission_state::admit_node(&mut history, root);
     assert(history.admission_safe());
     assert(history.admitted_heads@ =~= Set::empty().insert(a));
     let first = history.is_admitted(&a);
@@ -131,7 +131,7 @@ pub(crate) fn nonempty_frontier() {
         assert(history.graph_view()[1] =~= ISet::empty().insert(0int));
     }
     assert(history.parents_admitted(child));
-    history.admit_node(child);
+    crate::history::admission_state::admit_node(&mut history, child);
     assert(history.admission_safe());
     assert(history.admitted_heads@ =~= Set::empty().insert(b));
     let second = history.is_admitted(&b);

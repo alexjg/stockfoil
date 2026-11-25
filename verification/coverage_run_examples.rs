@@ -78,7 +78,7 @@ pub(crate) fn drain(members: &[MemberShape],evidence: &[Evidence],budget: usize)
         decreases passes*run::cost_prefix(members@,members.len() as int)-state.charged(members@),
     {
         let ghost before=state.charged(members@);
-        let work=match state.step_members(members,budget) {
+        let work=match crate::admission::coverage_run::step_members(&mut state, members,budget) {
             Ok(work) => work,
             Err((author,n)) => {
                 proof { meaning::uncovered_error(&state,members@,evidence@,n as int); }
@@ -132,7 +132,7 @@ pub(crate) fn checked_single_member(members: &[MemberShape],hashes: &[crate::com
         run::initialized_coherent(&state,members@,evidence@);
         crate::admission::coverage_bits::zero_bit(0);
     }
-    let accepted=state.visit_member(members).is_ok();
+    let accepted=crate::admission::coverage_run::visit_member(&mut state, members).is_ok();
     proof {
         if accepted {
             new_bit_is_real_original_row(&state.index,members@,evidence@,0,0,0);
@@ -157,7 +157,7 @@ pub(crate) fn missing_single_member_witness() {
         assert(!run::site_seed(state.index.rows@,0,0,0));
         reveal_with_fuel(run::cost_prefix,2); assert(run::cost_prefix(members@,1) == 1);
     }
-    let result=state.visit_member(&members);
+    let result=crate::admission::coverage_run::visit_member(&mut state, &members);
     assert(result is Err);
     assert(match result {Err(pair) => pair == (a,0usize), _ => false});
 }

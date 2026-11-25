@@ -79,6 +79,30 @@ impl Pending {
             next, delivered: summary.delivered, active: summary.active, counts: summary.counts,
             corrected: HashSet::new(), restart: false }
     }
+
+    pub(crate) fn restart_from(&mut self, source: &Source) -> (out: Result<(), Error>)
+        ensures final(self).origin == old(self).origin, final(self).original_active == old(self).original_active,
+            match out {
+            Err(e) => e is Poisoned && !source.ready() && *final(self) == *old(self),
+            Ok(()) => source.ready() && final(self).restart && final(self).active.len() == 0 && final(self).counts.rebuilt
+                && final(self).next.follow_view() == old(self).next.follow_view()
+                && final(self).next.rejected_view() == old(self).next.rejected_view()
+                && final(self).next.cursor_view().delivery_view().len() == 0 && final(self).next.cursor_view().target_view().heads_view().len() == 0
+                && final(self).next.cursor_view().target_view().permissions_view().authors().is_empty()
+                && final(self).next.cursor_view().target_view().permissions_view().fallback() is Denied
+                && final(self).next.progress_view() is Some && final(self).next.progress_view().unwrap().applied == 0
+                && final(self).next.progress_view().unwrap().target.same(&source.target()) && final(self).next.progress_view().unwrap().delivery_heads@ == source.delivery()
+                && final(self).delivered@ == old(self).delivered@ && final(self).corrected@ == old(self).corrected@
+                && final(self).counts.delivered == old(self).counts.delivered && final(self).counts.activated == old(self).counts.activated
+                && final(self).counts.retracted == old(self).counts.retracted && final(self).counts.rejected == old(self).counts.rejected,
+        },
+    {
+        source.restart_checkpoint(&mut self.next)?;
+        self.restart = true;
+        self.active.clear();
+        self.counts.rebuilt = true;
+        Ok(())
+    }
 }
 
 impl Default for Applied {
@@ -259,31 +283,7 @@ pub(crate) fn accept_report(protocol: &mut Protocol<Pending>, history: &History,
     Ok((pending, report))
 }
 
-impl Pending {
-    pub(crate) fn restart_from(&mut self, source: &Source) -> (out: Result<(), Error>)
-        ensures final(self).origin == old(self).origin, final(self).original_active == old(self).original_active,
-            match out {
-            Err(e) => e is Poisoned && !source.ready() && *final(self) == *old(self),
-            Ok(()) => source.ready() && final(self).restart && final(self).active.len() == 0 && final(self).counts.rebuilt
-                && final(self).next.follow_view() == old(self).next.follow_view()
-                && final(self).next.rejected_view() == old(self).next.rejected_view()
-                && final(self).next.cursor_view().delivery_view().len() == 0 && final(self).next.cursor_view().target_view().heads_view().len() == 0
-                && final(self).next.cursor_view().target_view().permissions_view().authors().is_empty()
-                && final(self).next.cursor_view().target_view().permissions_view().fallback() is Denied
-                && final(self).next.progress_view() is Some && final(self).next.progress_view().unwrap().applied == 0
-                && final(self).next.progress_view().unwrap().target.same(&source.target()) && final(self).next.progress_view().unwrap().delivery_heads@ == source.delivery()
-                && final(self).delivered@ == old(self).delivered@ && final(self).corrected@ == old(self).corrected@
-                && final(self).counts.delivered == old(self).counts.delivered && final(self).counts.activated == old(self).counts.activated
-                && final(self).counts.retracted == old(self).counts.retracted && final(self).counts.rejected == old(self).counts.rejected,
-        },
-    {
-        source.restart_checkpoint(&mut self.next)?;
-        self.restart = true;
-        self.active.clear();
-        self.counts.rebuilt = true;
-        Ok(())
-    }
-}
+
 
 } // verus!
 

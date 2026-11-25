@@ -125,8 +125,8 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Ed25519 dependency allowlist changed'): audit(self.root)
 
     def test_signature_application_checks_cannot_be_trusted(self):
-        for file,anchor in [('admission/signature_check.rs','pub(crate) fn verify_signature('),
-                            ('admission/signature_rows.rs','pub(crate) fn check_signature_batch(')]:
+        for file,anchor in [('admission/verify/signature_check.rs','pub(crate) fn verify_signature('),
+                            ('admission/verify/signature_rows.rs','pub(crate) fn check_signature_batch(')]:
             with self.subTest(file=file):
                 path=self.root / 'stockfoil/src' / file
                 original=path.read_text()
@@ -143,14 +143,14 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_native_verifier_cannot_bypass_shared_stream_type(self):
-        path = self.root / 'stockfoil/src/admission/mod.rs'
+        path = self.root / 'stockfoil/src/admission/verify/mod.rs'
         anchor = 'pub(crate) mod verifier_stream;'
         self.assertIn(anchor, path.read_text())
         path.write_text(path.read_text().replace(anchor, 'pub(crate) mod unchecked_verifier_stream;'))
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_stream_result_query_cannot_be_trusted(self):
-        path=self.root / 'stockfoil/src/admission/verifier_stream.rs';anchor='    pub(crate) fn result('
+        path=self.root / 'stockfoil/src/admission/verify/verifier_stream.rs';anchor='    pub(crate) fn result('
         self.assertIn(anchor,path.read_text());path.write_text(path.read_text().replace(anchor,'#[verifier::external_body]\n'+anchor))
         with self.assertRaisesRegex(ValueError,'Unlisted trusted'):audit(self.root)
 
@@ -162,12 +162,12 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_stream_constructor_cannot_be_trusted(self):
-        path=self.root / 'stockfoil/src/admission/verifier_stream.rs';anchor='    pub(crate) fn new('
+        path=self.root / 'stockfoil/src/admission/verify/verifier_stream.rs';anchor='    pub(crate) fn new('
         self.assertIn(anchor,path.read_text());path.write_text(path.read_text().replace(anchor,'#[verifier::external_body]\n'+anchor))
         with self.assertRaisesRegex(ValueError,'Unlisted trusted'):audit(self.root)
 
     def test_stream_finish_cannot_be_trusted(self):
-        path=self.root / 'stockfoil/src/admission/verifier_stream.rs';anchor='    pub(crate) fn finish('
+        path=self.root / 'stockfoil/src/admission/verify/verifier_stream.rs';anchor='    pub(crate) fn finish('
         self.assertIn(anchor,path.read_text());path.write_text(path.read_text().replace(anchor,'#[verifier::external_body]\n'+anchor))
         with self.assertRaisesRegex(ValueError,'Unlisted trusted'):audit(self.root)
 
@@ -179,7 +179,7 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_verifier_structure_application_cannot_be_trusted(self):
-        path=self.root / 'stockfoil/src/admission/verifier_structure.rs'
+        path=self.root / 'stockfoil/src/admission/verify/verifier_structure.rs'
         for anchor in ['pub(crate) fn check_header(', 'pub(crate) fn reachable_count(', 'pub(crate) fn check_structure(', 'pub(crate) fn begin_evidence(']:
             with self.subTest(anchor=anchor):
                 original=path.read_text();self.assertIn(anchor,original)
@@ -197,7 +197,7 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_readiness_placement_bodies_cannot_be_trusted(self):
-        for relative,anchors in [('history/received_readiness.rs',['pub(crate) fn readiness(']),('history/received_placement.rs',['fn boundary_indices(', 'fn below(', 'fn external_indices(', 'fn same_hash_set(', 'pub(crate) fn check_placement('])]:
+        for relative,anchors in [('history/publish/received_readiness.rs',['pub(crate) fn readiness(']),('history/publish/received_placement.rs',['fn boundary_indices(', 'fn below(', 'fn external_indices(', 'fn same_hash_set(', 'pub(crate) fn check_placement('])]:
             path=self.root / 'stockfoil/src' / relative
             for anchor in anchors:
                 with self.subTest(relative=relative,anchor=anchor):
@@ -206,7 +206,7 @@ class TrustAudit(unittest.TestCase):
                     path.write_text(original)
 
     def test_sparse_threshold_walk_cannot_be_assumed(self):
-        path=self.root / 'stockfoil/src/history/placement_walk.rs'
+        path=self.root / 'stockfoil/src/history/publish/placement_walk.rs'
         for anchor in ['fn push_parents(', 'pub(crate) fn threshold_stops(']:
             with self.subTest(anchor=anchor):
                 original=path.read_text();self.assertIn(anchor,original);path.write_text(original.replace(anchor,'#[verifier::external_body]\n'+anchor))
@@ -238,7 +238,7 @@ class TrustAudit(unittest.TestCase):
             audit(self.root)
 
     def test_fragment_geometry_bodies_cannot_be_trusted(self):
-        path=self.root / 'stockfoil/src/history/fragment_selection.rs'
+        path=self.root / 'stockfoil/src/history/publish/fragment_selection.rs'
         for anchor in ['fn copy_parents(', 'fn collect_nodes(', 'fn fragment_boundary(', 'fn fragment_members(']:
             with self.subTest(anchor=anchor):
                 original=path.read_text();self.assertIn(anchor,original);path.write_text(original.replace(anchor,'#[verifier::external_body]\n'+anchor))
@@ -254,8 +254,8 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_signature_recording_cannot_be_trusted(self):
-        path=self.root / 'stockfoil/src/history/certificate_recording.rs'
-        for anchor in ['fn of(', 'fn bump_epoch(', 'fn record_signature(', 'fn record_signatures(', 'fn record_fragment_certificate(', 'fn record_commit_certificate(', 'fn author_signature(', 'fn inventory_contains(', 'fn certificate_for<', 'fn insert_certificate(', 'fn remove_certificate(', 'fn mark_member_in_fragment(', 'fn members_all_in_fragment(', 'fn collect_covering(', 'fn all_covered_by(']:
+        path=self.root / 'stockfoil/src/history/publish/certificate_recording.rs'
+        for anchor in ['fn bump_epoch(', 'fn record_signature(', 'fn record_signatures(', 'fn record_fragment_certificate(', 'fn record_commit_certificate(', 'fn author_signature(', 'fn inventory_contains(', 'fn certificate_for<', 'fn insert_certificate(', 'fn remove_certificate(', 'fn mark_member_in_fragment(', 'fn members_all_in_fragment(', 'fn collect_covering(', 'fn all_covered_by(']:
             with self.subTest(anchor=anchor):
                 original=path.read_text();self.assertIn(anchor,original);path.write_text(original.replace(anchor,'#[verifier::external_body]\n'+anchor))
                 with self.assertRaisesRegex(ValueError,'Unlisted trusted'):audit(self.root)
@@ -272,15 +272,15 @@ class TrustAudit(unittest.TestCase):
 
     def test_local_assembly_cannot_be_bypassed_or_assumed(self):
         for file, anchor in (
-            ('history/assembly.rs', 'pub(crate) fn assemble('),
-            ('history/assembly.rs', 'pub(crate) fn complete_assembled('),
-            ('history/verus_proofs/assembly.rs', 'pub(super) proof fn packed_cost_bound'),
-            ('history/verus_proofs/assembly.rs', 'pub(crate) proof fn projected_coverage('),
-            ('history/verus_proofs/assembly.rs', 'pub(super) proof fn uncovered_fragment_blocker('),
-            ('history/draft_admission.rs', 'fn admit_draft_pass('),
-            ('history/draft_admission.rs', 'pub(crate) fn admit_ready_drafts('),
+            ('history/publish/assembly.rs', 'pub(crate) fn assemble('),
+            ('history/publish/assembly.rs', 'pub(crate) fn complete_assembled('),
+            ('history/publish/verus_proofs/assembly.rs', 'pub(super) proof fn packed_cost_bound'),
+            ('history/publish/verus_proofs/assembly.rs', 'pub(crate) proof fn projected_coverage('),
+            ('history/publish/verus_proofs/assembly.rs', 'pub(super) proof fn uncovered_fragment_blocker('),
+            ('history/publish/draft_admission.rs', 'fn admit_draft_pass('),
+            ('history/publish/draft_admission.rs', 'pub(crate) fn admit_ready_drafts('),
             ('history/core.rs', 'pub fn sign('),
-            ('history/draft_admission.rs', 'pub(crate) fn sign_checked('),
+            ('history/publish/draft_admission.rs', 'pub(crate) fn sign_checked('),
         ):
             path = self.root / 'stockfoil/src' / file
             original = path.read_text()
@@ -468,7 +468,7 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_post_member_verifier_application_cannot_be_trusted(self):
-        path=self.root / 'stockfoil/src/admission/verifier_evidence.rs'
+        path=self.root / 'stockfoil/src/admission/verify/verifier_evidence.rs'
         for anchor in ['    pub(crate) fn new(', '    pub(crate) fn finish(', '    pub(crate) fn result<', '    pub(crate) fn selected_signatures(', 'fn complete(']:
             with self.subTest(anchor=anchor):
                 original=path.read_text();self.assertIn(anchor,original)
@@ -477,7 +477,7 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_coverage_initialization_application_cannot_be_trusted(self):
-        path=self.root / 'stockfoil/src/admission/coverage_index.rs'
+        path=self.root / 'stockfoil/src/admission/verify/coverage_index.rs'
         for anchor in ['pub(crate) fn find_author(', 'fn collect_rows(', 'fn schedule_rows(', '    pub(crate) fn new(', '    pub(crate) fn from_members(']:
             with self.subTest(anchor=anchor):
                 original=path.read_text();self.assertIn(anchor,original)
@@ -486,7 +486,7 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_native_coverage_cannot_bypass_checked_initialization(self):
-        path = self.root / 'stockfoil/src/admission/mod.rs'
+        path = self.root / 'stockfoil/src/admission/verify/mod.rs'
         anchor = 'pub(crate) mod coverage_index;'
         self.assertIn(anchor, path.read_text())
         path.write_text(path.read_text().replace(anchor, 'pub(crate) mod unchecked_coverage_index;'))
@@ -517,8 +517,8 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_coverage_output_application_cannot_be_trusted(self):
-        path=self.root / 'stockfoil/src/admission/coverage_output.rs'
-        for anchor in ['    pub(crate) fn rows(', 'pub(crate) fn cover(', 'pub(crate) fn select_signatures(']:
+        for rel, anchor in [('stockfoil/src/admission/verify/coverage_index.rs', '    pub(crate) fn rows('), ('stockfoil/src/admission/verify/coverage_output.rs', 'pub(crate) fn cover('), ('stockfoil/src/admission/verify/coverage_output.rs', 'pub(crate) fn select_signatures(')]:
+            path = self.root / rel
             with self.subTest(anchor=anchor):
                 original=path.read_text();self.assertIn(anchor,original)
                 path.write_text(original.replace(anchor,'#[verifier::external_body]\n'+anchor))
@@ -526,14 +526,14 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_native_whole_coverage_cannot_bypass_shared_entry(self):
-        path = self.root / 'stockfoil/src/admission/mod.rs'
+        path = self.root / 'stockfoil/src/admission/verify/mod.rs'
         anchor = 'pub(crate) mod coverage_output;'
         self.assertIn(anchor, path.read_text())
         path.write_text(path.read_text().replace(anchor, 'pub(crate) mod unchecked_coverage_output;'))
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_selected_signature_projection_cannot_be_assumed(self):
-        path = self.root / 'stockfoil/src/admission/verifier_evidence.rs'
+        path = self.root / 'stockfoil/src/admission/verify/verifier_evidence.rs'
         anchor = 'pub(crate) fn selected_signatures('
         original = path.read_text()
         self.assertIn(anchor, original)
@@ -547,8 +547,8 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Trusted source changed'):audit(self.root)
 
     def test_coverage_coordinator_application_cannot_be_trusted(self):
-        path=self.root / 'stockfoil/src/admission/coverage_run.rs'
-        for anchor in ['    pub(crate) fn seed_rows(', '    pub(crate) fn visit_member(', '    pub(crate) fn advance_pass(', '    pub(crate) fn step_members(']:
+        path=self.root / 'stockfoil/src/admission/verify/coverage_run.rs'
+        for anchor in ['pub(crate) fn seed_rows(', 'pub(crate) fn visit_member(', 'pub(crate) fn advance_pass(', 'pub(crate) fn step_members(']:
             with self.subTest(anchor=anchor):
                 original=path.read_text();self.assertIn(anchor,original)
                 path.write_text(original.replace(anchor,'#[verifier::external_body]\n'+anchor))
@@ -556,7 +556,7 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_coverage_mask_application_cannot_be_trusted(self):
-        path=self.root / 'stockfoil/src/admission/coverage_bits.rs'
+        path=self.root / 'stockfoil/src/admission/verify/coverage_bits.rs'
         for anchor in ['pub(crate) fn add_signature(', 'pub(crate) fn pop(', 'pub(crate) fn spread(', 'pub(crate) fn required(']:
             with self.subTest(anchor=anchor):
                 original=path.read_text(); self.assertIn(anchor,original)
@@ -565,7 +565,7 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_native_coverage_cannot_bypass_checked_coordinator(self):
-        path = self.root / 'stockfoil/src/admission/mod.rs'
+        path = self.root / 'stockfoil/src/admission/verify/mod.rs'
         anchor = 'pub(crate) mod coverage_run;'
         self.assertIn(anchor, path.read_text())
         path.write_text(path.read_text().replace(anchor, 'pub(crate) mod unchecked_coverage_run;'))
@@ -574,7 +574,7 @@ class TrustAudit(unittest.TestCase):
     def test_received_canonical_hashing_cannot_be_trusted(self):
         for anchor in ['pub(crate) fn hash_member_metadata(', '    pub(crate) fn update(', '    pub(crate) fn end_member(']:
             with self.subTest(anchor=anchor):
-                path=self.root / 'stockfoil/src/admission/received_hashing.rs'
+                path=self.root / 'stockfoil/src/admission/verify/received_hashing.rs'
                 original=path.read_text()
                 self.assertIn(anchor,original)
                 path.write_text(original.replace(anchor,'#[verifier::external_body]\n'+anchor))
@@ -582,15 +582,15 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_stream_update_cannot_be_trusted(self):
-        path=self.root / 'stockfoil/src/admission/verifier_stream.rs';anchor='    pub(crate) fn update('
+        path=self.root / 'stockfoil/src/admission/verify/verifier_stream.rs';anchor='    pub(crate) fn update('
         self.assertIn(anchor,path.read_text());path.write_text(path.read_text().replace(anchor,'#[verifier::external_body]\n'+anchor))
         with self.assertRaisesRegex(ValueError,'Unlisted trusted'):audit(self.root)
 
     def test_structural_handoff_and_hash_uniqueness_cannot_be_trusted(self):
-        for file, anchor in [('admission/member_hashes.rs','    pub(crate) fn record_member('),
-                             ('admission/member_hashes.rs','    fn push_distinct('),
-                             ('history/received_handoff.rs','pub(crate) fn bind_payloads('),
-                             ('history/received_handoff.rs','    pub(crate) fn publish_reconstructed_members(')]:
+        for file, anchor in [('admission/verify/member_hashes.rs','    pub(crate) fn record_member('),
+                             ('admission/verify/member_hashes.rs','    fn push_distinct('),
+                             ('history/publish/received_handoff.rs','pub(crate) fn bind_payloads('),
+                             ('history/publish/received_handoff.rs','pub(crate) fn publish_reconstructed_members(')]:
             with self.subTest(file=file, anchor=anchor):
                 path=self.root / 'stockfoil/src' / file
                 original=path.read_text()
@@ -600,12 +600,12 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_stream_end_member_cannot_be_trusted(self):
-        path=self.root / 'stockfoil/src/admission/verifier_stream.rs';anchor='    pub(crate) fn end_member('
+        path=self.root / 'stockfoil/src/admission/verify/verifier_stream.rs';anchor='    pub(crate) fn end_member('
         self.assertIn(anchor,path.read_text());path.write_text(path.read_text().replace(anchor,'#[verifier::external_body]\n'+anchor))
         with self.assertRaisesRegex(ValueError,'Unlisted trusted'):audit(self.root)
 
     def test_bound_reply_cannot_assume_checked_copy(self):
-        path = self.root / 'stockfoil/src/history/received_handoff.rs'
+        path = self.root / 'stockfoil/src/history/publish/received_handoff.rs'
         anchor = 'pub(crate) fn bind_payloads('
         original = path.read_text()
         self.assertIn(anchor, original)
@@ -699,7 +699,7 @@ class TrustAudit(unittest.TestCase):
             '    pub fn commit<',
             '    pub fn set_permissions(',
             '    pub fn change_draft<',
-            '    pub(crate) fn change_checked<',
+            'pub(crate) fn change_checked<',
         ):
             self.assertIn(anchor, original)
             path.write_text(original.replace(anchor, '#[verifier::external_body]\n' + anchor))
@@ -715,7 +715,7 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
         path.write_text(original)
-        path = self.root / 'stockfoil/src/history/export_cursor.rs'
+        path = self.root / 'stockfoil/src/history/export/export_cursor.rs'
         original = path.read_text()
         for anchor in ('pub fn to_bytes(', 'pub fn from_bytes(', 'fn read_item(', 'fn write_boundary('):
             self.assertIn(anchor, original)
@@ -736,8 +736,8 @@ class TrustAudit(unittest.TestCase):
                 audit(self.root)
             path.write_text(original)
         for file, anchors in (
-            ('history/export_members.rs', ('fn collect_order(', 'pub(crate) fn ordered_members(')),
-            ('history/export_item.rs', ('fn build_export_item(', 'fn evidence_rows(', 'pub(crate) fn export_item_checked(')),
+            ('history/export/export_members.rs', ('fn collect_order(', 'pub(crate) fn ordered_members(')),
+            ('history/export/export_item.rs', ('fn build_export_item(', 'fn evidence_rows(', 'pub(crate) fn export_item_checked(')),
             ('history/core.rs', ('pub fn export_item(',)),
         ):
             path = self.root / 'stockfoil/src' / file
@@ -881,10 +881,10 @@ class TrustAudit(unittest.TestCase):
 
     def test_export_evidence_provenance_cannot_be_trusted(self):
         for relative, anchor in (
-            ('stockfoil/src/history/verus_proofs/attestation.rs', 'pub(crate) proof fn export_evidence_frame('),
+            ('stockfoil/src/history/publish/verus_proofs/attestation.rs', 'pub(crate) proof fn export_evidence_frame('),
             ('verification/attestation_growth.rs', 'proof fn preserve_export_evidence('),
-            ('stockfoil/src/history/verus_proofs/export_item.rs', 'pub(crate) proof fn export_item_ready_from_inventory('),
-            ('stockfoil/src/history/verus_proofs/export_item.rs', 'pub(crate) proof fn export_plan_follows('),
+            ('stockfoil/src/history/export/verus_proofs/export_item.rs', 'pub(crate) proof fn export_item_ready_from_inventory('),
+            ('stockfoil/src/history/export/verus_proofs/export_item.rs', 'pub(crate) proof fn export_plan_follows('),
         ):
             path = self.root / relative
             original = path.read_text()
@@ -904,9 +904,9 @@ class TrustAudit(unittest.TestCase):
             audit(self.root)
         path.write_text(original)
         for relative, anchors in (
-            ('history/export_plan.rs', ('pub(crate) fn capture_compact(', 'fn plan_export(', 'fn partition_cursor(', 'fn ordered_additions(')),
-            ('history/replay_export.rs', ('pub(crate) fn full_replay_plan(', 'fn schedule_plan(')),
-            ('history/replay_delta.rs', ('pub(crate) fn export_checked(', 'fn plan_delta(', 'fn select_added(')),
+            ('history/export/export_plan.rs', ('pub(crate) fn capture_compact(', 'fn plan_export(', 'fn partition_cursor(', 'fn ordered_additions(')),
+            ('history/export/replay_export.rs', ('pub(crate) fn full_replay_plan(', 'fn schedule_plan(')),
+            ('history/export/replay_delta.rs', ('pub(crate) fn export_checked(', 'fn plan_delta(', 'fn select_added(')),
             ('history/core.rs', ('pub fn export(',)),
             ('ledger/mod.rs', ('pub fn export(',)),
         ):
@@ -957,8 +957,8 @@ class TrustAudit(unittest.TestCase):
                 audit(self.root)
             path.write_text(original)
         for relative, anchor in (
-            ('stockfoil/src/history/export_metadata.rs', 'pub(crate) fn checkpoints('),
-            ('stockfoil/src/history/export_metadata.rs', 'pub(crate) fn describe<'),
+            ('stockfoil/src/history/export/export_metadata.rs', 'pub(crate) fn checkpoints('),
+            ('stockfoil/src/history/export/export_metadata.rs', 'pub(crate) fn describe<'),
             ('verification/sedimentree_export.rs', 'pub(crate) fn project_attested_item<'),
         ):
             path = self.root / relative
@@ -978,7 +978,7 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
         path.write_text(original)
-        path = self.root / 'stockfoil/src/history/export_plan.rs'
+        path = self.root / 'stockfoil/src/history/export/export_plan.rs'
         original = path.read_text()
         for anchor in ('pub fn acknowledge(', 'pub fn cursor('):
             self.assertIn(anchor, original)
@@ -1016,8 +1016,8 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_received_member_delivery_cannot_be_trusted(self):
-        path = self.root / 'stockfoil/src/history/received_publication.rs'
-        for anchor in ['    pub(crate) fn publish_received_members(', '    fn deliver_received_member(', '    fn insert_received(']:
+        path = self.root / 'stockfoil/src/history/publish/received_publication.rs'
+        for anchor in ['pub(crate) fn publish_received_members(', 'fn deliver_received_member(', 'fn insert_received(']:
             with self.subTest(anchor=anchor):
                 original = path.read_text()
                 self.assertIn(anchor, original)
@@ -1035,7 +1035,7 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
         path.write_text(original)
-        path = self.root / 'stockfoil/src/history/received_publish.rs'
+        path = self.root / 'stockfoil/src/history/publish/received_publish.rs'
         anchor = 'pub(crate) fn publish_verified('
         original = path.read_text()
         self.assertIn(anchor, original)
@@ -1046,10 +1046,10 @@ class TrustAudit(unittest.TestCase):
         for file, anchor in [
             ('meta.rs', 'pub(crate) fn check_member_parents('),
             ('meta.rs', 'pub(crate) fn resolve_parent('),
-            ('history/received_metadata.rs', '    pub(crate) fn check_received_members('),
-            ('history/received_dependencies.rs', 'pub(crate) fn collect_external('),
-            ('history/received_dependencies.rs', 'pub(crate) fn dependencies('),
-            ('history/received_dependencies.rs', '    pub(crate) fn first_unadmitted('),
+            ('history/publish/received_metadata.rs', 'pub(crate) fn check_received_members('),
+            ('history/publish/received_dependencies.rs', 'pub(crate) fn collect_external('),
+            ('history/publish/received_dependencies.rs', 'pub(crate) fn dependencies('),
+            ('history/publish/received_dependencies.rs', 'pub(crate) fn first_unadmitted('),
         ]:
             with self.subTest(file=file, anchor=anchor):
                 path = self.root / 'stockfoil/src' / file
@@ -1068,7 +1068,7 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_stream_metadata_query_cannot_be_trusted(self):
-        path=self.root / 'stockfoil/src/admission/verifier_stream.rs';anchor='    pub(crate) fn meta('
+        path=self.root / 'stockfoil/src/admission/verify/verifier_stream.rs';anchor='    pub(crate) fn meta('
         self.assertIn(anchor,path.read_text());path.write_text(path.read_text().replace(anchor,'#[verifier::external_body]\n'+anchor))
         with self.assertRaisesRegex(ValueError,'Unlisted trusted'):audit(self.root)
 
@@ -1111,7 +1111,7 @@ class TrustAudit(unittest.TestCase):
             ('materialize/checkpoint.rs', '    pub fn to_bytes('),
             ('materialize/checkpoint.rs', '    pub fn from_bytes('),
             ('materialize/checkpoint.rs', '    fn decode('),
-            ('materialize/checkpoint_parts.rs', 'pub(crate) fn decode_progress('),
+            ('materialize/steps/checkpoint_parts.rs', 'pub(crate) fn decode_progress('),
             ('wire/rejection_codec.rs', 'pub(crate) fn decode('),
             ('wire/verus_proofs/rejection_codec.rs', 'pub(crate) proof fn encoding_decodes('),
         ]:
@@ -1178,9 +1178,9 @@ class TrustAudit(unittest.TestCase):
     def test_unchecked_counter_origin_and_invariants_are_rejected(self):
         for file, anchor in [
             ('materialize/feedback.rs', '    pub(crate) fn new(next: Checkpoint,'),
-            ('materialize/verus_proofs/invariants.rs', 'pub(crate) proof fn translated_inventory('),
-            ('materialize/verus_proofs/invariants.rs', 'pub(crate) proof fn round_preserves_counts('),
-            ('materialize/verus_proofs/invariants.rs', '    pub(crate) proof fn counter_consistency_definition()'),
+            ('materialize/steps/verus_proofs/invariants.rs', 'pub(crate) proof fn translated_inventory('),
+            ('materialize/steps/verus_proofs/invariants.rs', 'pub(crate) proof fn round_preserves_counts('),
+            ('materialize/steps/verus_proofs/invariants.rs', '    pub(crate) proof fn counter_consistency_definition()'),
         ]:
             with self.subTest(file=file, anchor=anchor):
                 path = self.root / 'stockfoil/src' / file
@@ -1192,7 +1192,7 @@ class TrustAudit(unittest.TestCase):
                 path.write_text(original)
 
     def test_unchecked_checkpoint_invariants_are_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/verus_proofs/invariants.rs'
+        path = self.root / 'stockfoil/src/materialize/steps/verus_proofs/invariants.rs'
         original = path.read_text()
         for anchor in ['    pub(crate) proof fn checkpoint_consistency_definition()',
                        'pub(crate) proof fn rejection_count_union(',
@@ -1215,9 +1215,9 @@ class TrustAudit(unittest.TestCase):
 
     def test_unchecked_commit_metadata_is_rejected(self):
         for rel, anchor in [
-            ('stockfoil/src/history/publication.rs', '    pub(crate) fn prepare_metadata('),
-            ('stockfoil/src/history/commit_builder.rs', '    pub(crate) fn finish('),
-            ('stockfoil/src/history/commit_builder.rs', '    pub fn signing_bytes('),
+            ('stockfoil/src/history/publish/publication.rs', 'pub(crate) fn prepare_metadata('),
+            ('stockfoil/src/history/publish/commit_builder.rs', '    pub(crate) fn finish('),
+            ('stockfoil/src/history/publish/commit_builder.rs', '    pub fn signing_bytes('),
         ]:
             with self.subTest(rel=rel, anchor=anchor):
                 path = self.root / rel
@@ -1236,9 +1236,9 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_unchecked_edit_phases_are_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/edit.rs'
+        path = self.root / 'stockfoil/src/materialize/steps/edit.rs'
         original = path.read_text()
-        for anchor in ['    pub(crate) fn begin_edit<', '    pub(crate) fn finish_edit<']:
+        for anchor in ['pub(crate) fn begin_edit<', 'pub(crate) fn finish_edit<']:
             with self.subTest(anchor=anchor):
                 self.assertIn(anchor, original)
                 path.write_text(original.replace(anchor, '    #[verifier::external_body]\n' + anchor))
@@ -1249,13 +1249,13 @@ class TrustAudit(unittest.TestCase):
     def test_unchecked_hashing_entrypoints_are_rejected(self):
         for file, anchor in [
             ('history/core.rs', '    pub fn begin_commit('),
-            ('history/publication.rs', '    pub(crate) fn begin_commit_checked('),
+            ('history/publish/publication.rs', 'pub(crate) fn begin_commit_checked('),
             ('ledger/mod.rs', '    pub fn begin_commit('),
-            ('history/commit_builder.rs', '    pub fn update('),
-            ('history/commit_builder.rs', '    pub fn finish('),
+            ('history/publish/commit_builder.rs', '    pub fn update('),
+            ('history/publish/commit_builder.rs', '    pub fn finish('),
             ('document/mod.rs', '    pub fn commit<'),
             ('materialize/core.rs', '    pub fn change<'),
-            ('materialize/change.rs', '    pub(crate) fn change_checked<'),
+            ('materialize/steps/change.rs', 'pub(crate) fn change_checked<'),
         ]:
             with self.subTest(file=file, anchor=anchor):
                 path = self.root / 'stockfoil/src' / file
@@ -1288,7 +1288,7 @@ class TrustAudit(unittest.TestCase):
     def test_unchecked_publication_bodies_are_rejected(self):
         for relative, anchor in [
             ('history/core.rs', '    pub fn publish_commit('),
-            ('history/publication.rs', '    pub(crate) fn publish_commit_checked('),
+            ('history/publish/publication.rs', 'pub(crate) fn publish_commit_checked('),
             ('ledger/mod.rs', '    pub fn commit('),
             ('document/mod.rs', '    pub(crate) fn publish_prepared('),
         ]:
@@ -1324,7 +1324,7 @@ class TrustAudit(unittest.TestCase):
     def test_unchecked_local_acknowledgement_is_rejected(self):
         for rel, anchor in [
             ('stockfoil/src/materialize/core.rs', '    pub fn mark_local('),
-            ('stockfoil/src/materialize/local.rs', '    pub(crate) fn mark_local_checked('),
+            ('stockfoil/src/materialize/steps/local.rs', 'pub(crate) fn mark_local_checked('),
         ]:
             with self.subTest(rel=rel):
                 path = self.root / rel
@@ -1358,7 +1358,7 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_removed_local_module_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/mod.rs'
+        path = self.root / 'stockfoil/src/materialize/steps/mod.rs'
         source = path.read_text()
         self.assertIn('pub(crate) mod local;', source)
         path.write_text(source.replace('pub(crate) mod local;', ''))
@@ -1367,7 +1367,7 @@ class TrustAudit(unittest.TestCase):
     def test_unchecked_public_update_is_rejected(self):
         for rel, anchor in [
             ('stockfoil/src/materialize/core.rs', '    pub fn update<'),
-            ('stockfoil/src/materialize/update.rs', '    pub(crate) fn update_checked<'),
+            ('stockfoil/src/materialize/steps/update.rs', 'pub(crate) fn update_checked<'),
         ]:
             with self.subTest(rel=rel):
                 path = self.root / rel
@@ -1393,24 +1393,24 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_removed_update_module_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/mod.rs'
+        path = self.root / 'stockfoil/src/materialize/steps/mod.rs'
         source = path.read_text()
         self.assertIn('pub(crate) mod update;', source)
         path.write_text(source.replace('pub(crate) mod update;', ''))
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_unchecked_step_rounds_are_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/step.rs'
+        path = self.root / 'stockfoil/src/materialize/steps/step.rs'
         source = path.read_text()
-        self.assertIn('    fn drive_batches<', source)
-        path.write_text(source.replace('    fn drive_batches<', '    #[verifier::external_body]\n    fn drive_batches<'))
+        self.assertIn('fn drive_batches<', source)
+        path.write_text(source.replace('fn drive_batches<', '    #[verifier::external_body]\n    fn drive_batches<'))
         with self.assertRaisesRegex(ValueError, 'Unlisted trusted'):
             audit(self.root)
 
     def test_unchecked_public_step_is_rejected(self):
         for rel, anchor in [
             ('stockfoil/src/materialize/core.rs', '    pub fn step<'),
-            ('stockfoil/src/materialize/step.rs', '    pub(crate) fn step_checked<'),
+            ('stockfoil/src/materialize/steps/step.rs', 'pub(crate) fn step_checked<'),
         ]:
             with self.subTest(rel=rel):
                 path = self.root / rel
@@ -1421,7 +1421,7 @@ class TrustAudit(unittest.TestCase):
                     audit(self.root)
                 path.write_text(source)
     def test_unchecked_application_call_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/step.rs'
+        path = self.root / 'stockfoil/src/materialize/steps/step.rs'
         source = path.read_text()
         self.assertIn('fn apply<M:', source)
         path.write_text(source.replace('fn apply<M:', '#[verifier::external_body]\nfn apply<M:'))
@@ -1459,7 +1459,7 @@ class TrustAudit(unittest.TestCase):
             audit(self.root)
 
     def test_replaced_traversal_export_is_rejected(self):
-        path = self.root / 'stockfoil/src/history/mod.rs'
+        path = self.root / 'stockfoil/src/history/walk/mod.rs'
         source = path.read_text()
         self.assertIn('pub(crate) mod traversal;', source)
         path.write_text(source.replace('pub(crate) mod traversal;', 'pub(crate) mod unchecked_traversal;'))
@@ -1489,7 +1489,7 @@ class TrustAudit(unittest.TestCase):
     def test_unchecked_public_completion_is_rejected(self):
         for rel, anchor in [
             ('stockfoil/src/materialize/core.rs', '    pub fn complete('),
-            ('stockfoil/src/materialize/complete.rs', '    pub(crate) fn complete_checked('),
+            ('stockfoil/src/materialize/steps/complete.rs', 'pub(crate) fn complete_checked('),
         ]:
             with self.subTest(rel=rel):
                 path = self.root / rel
@@ -1516,7 +1516,7 @@ class TrustAudit(unittest.TestCase):
     def test_unchecked_public_plan_is_rejected(self):
         for rel, anchor in [
             ('stockfoil/src/materialize/core.rs', '    pub fn plan('),
-            ('stockfoil/src/materialize/plan.rs', '    pub(crate) fn plan_checked('),
+            ('stockfoil/src/materialize/steps/plan.rs', 'pub(crate) fn plan_checked('),
         ]:
             with self.subTest(rel=rel):
                 path = self.root / rel
@@ -1542,7 +1542,7 @@ class TrustAudit(unittest.TestCase):
             audit(self.root)
 
     def test_unchecked_cascade_rejection_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/events.rs'
+        path = self.root / 'stockfoil/src/materialize/steps/events.rs'
         source = path.read_text()
         self.assertIn('pub(crate) fn is_rejected(', source)
         path.write_text(source.replace('pub(crate) fn is_rejected(', '#[verifier::external_body]\npub(crate) fn is_rejected('))
@@ -1550,7 +1550,7 @@ class TrustAudit(unittest.TestCase):
             audit(self.root)
 
     def test_unchecked_completion_counter_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/complete.rs'
+        path = self.root / 'stockfoil/src/materialize/steps/complete.rs'
         source = path.read_text()
         self.assertIn('fn add_count(', source)
         path.write_text(source.replace('fn add_count(', '#[verifier::external_body]\nfn add_count('))
@@ -1567,7 +1567,7 @@ class TrustAudit(unittest.TestCase):
     def test_unchecked_public_current_is_rejected(self):
         for rel, anchor in [
             ('stockfoil/src/materialize/core.rs', '    pub fn is_current('),
-            ('stockfoil/src/materialize/plan.rs', '    pub(crate) fn is_current_checked('),
+            ('stockfoil/src/materialize/steps/plan.rs', 'pub(crate) fn is_current_checked('),
         ]:
             with self.subTest(rel=rel):
                 path = self.root / rel
@@ -1586,7 +1586,7 @@ class TrustAudit(unittest.TestCase):
             audit(self.root)
 
     def test_unchecked_clock_equality_is_rejected(self):
-        path = self.root / 'stockfoil/src/history/tree.rs'
+        path = self.root / 'stockfoil/src/history/graph/tree.rs'
         path.write_text(path.read_text() + '\nimpl Clock { pub fn shadow_eq(&self) -> bool { true } }\n')
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
@@ -1607,7 +1607,7 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_replaced_completion_module_is_rejected(self):
-        path = self.root / 'stockfoil/src/materialize/mod.rs'
+        path = self.root / 'stockfoil/src/materialize/steps/mod.rs'
         source = path.read_text()
         self.assertIn('pub(crate) mod complete;', source)
         path.write_text(source.replace('pub(crate) mod complete;', 'pub(crate) mod unchecked_complete;'))
@@ -1622,14 +1622,14 @@ class TrustAudit(unittest.TestCase):
             audit(self.root)
 
     def test_replaced_joint_step_module_is_rejected(self):
-        path = self.root / 'stockfoil/src/history/mod.rs'
+        path = self.root / 'stockfoil/src/history/walk/mod.rs'
         source = path.read_text()
         self.assertIn('pub(crate) mod traversal_step;', source)
         path.write_text(source.replace('pub(crate) mod traversal_step;', 'pub(crate) mod unchecked_step;'))
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_replaced_public_iterator_module_is_rejected(self):
-        path = self.root / 'stockfoil/src/history/mod.rs'
+        path = self.root / 'stockfoil/src/history/walk/mod.rs'
         source = path.read_text()
         self.assertIn('pub(crate) mod commits;', source)
         path.write_text(source.replace('pub(crate) mod commits;', 'pub(crate) mod unchecked_commits;'))
@@ -1656,14 +1656,14 @@ class TrustAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_replaced_traversal_constructor_module_is_rejected(self):
-        path = self.root / 'stockfoil/src/history/mod.rs'
+        path = self.root / 'stockfoil/src/history/walk/mod.rs'
         source = path.read_text()
         self.assertIn('pub(crate) mod traversal_init;', source)
         path.write_text(source.replace('pub(crate) mod traversal_init;', 'pub(crate) mod unchecked_init;'))
         with self.assertRaisesRegex(ValueError, 'Public API wiring changed'):
             audit(self.root)
     def test_changed_node_index_representation_is_rejected(self):
-        path = self.root / 'stockfoil/src/history/clock.rs'
+        path = self.root / 'stockfoil/src/history/graph/clock.rs'
         source = path.read_text()
         self.assertIn('pub struct NodeIdx(pub(crate) u32)', source)
         path.write_text(source.replace('pub struct NodeIdx(pub(crate) u32)', 'pub struct NodeIdx(pub(crate) u64)'))
@@ -1722,7 +1722,7 @@ class TrustAudit(unittest.TestCase):
             audit(self.root)
 
     def test_new_assumption_in_application(self):
-        path = self.root / 'stockfoil/src/history/candidates.rs'
+        path = self.root / 'stockfoil/src/history/graph/candidates.rs'
         path.write_text(path.read_text() + '\nproof fn unsound() { assume(false); }\n')
         with self.assertRaisesRegex(ValueError, 'Unlisted trusted declaration'):
             audit(self.root)
@@ -1737,7 +1737,7 @@ class TrustAudit(unittest.TestCase):
                     audit(self.root)
                 path.write_text(original)
     def test_new_unchecked_application_body(self):
-        path = self.root / 'stockfoil/src/history/candidates.rs'
+        path = self.root / 'stockfoil/src/history/graph/candidates.rs'
         path.write_text(path.read_text() + '\n#[verifier::external_body] fn unchecked() {}\n')
         with self.assertRaisesRegex(ValueError, 'Unlisted trusted declaration'):
             audit(self.root)
@@ -1770,7 +1770,7 @@ class TrustAudit(unittest.TestCase):
         path.write_text(original)
 
     def test_unlisted_unverified_code_outside_verus_is_rejected(self):
-        path = self.root / 'stockfoil/src/history/candidates.rs'
+        path = self.root / 'stockfoil/src/history/graph/candidates.rs'
         path.write_text(path.read_text() + '\npub fn unchecked_outside_verus() {}\n')
         with self.assertRaisesRegex(ValueError, 'Unlisted unverified code outside verus!'):
             audit(self.root)

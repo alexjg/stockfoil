@@ -34,7 +34,7 @@ pub(crate) fn rejected_before_edit(driver:&mut Materialization,ledger:&Ledger,st
     requires !old(driver).edit_ready(ledger),
 {
     let ghost before = *driver; let ghost initial = *state;
-    let out = driver.begin_edit(ledger,state,forbidden_edit);
+    let out = crate::materialize::edit::begin_edit(driver, ledger,state,forbidden_edit);
     assert(out matches Err(DriveError::Stockfoil(e)) && before.edit_preflight_error(ledger,e));
     assert(*state == initial && driver.same_except_owner(&before));
 }
@@ -43,7 +43,7 @@ pub(crate) fn ready_none(driver:&mut Materialization,ledger:&Ledger,state:&mut R
     requires old(driver).edit_ready(ledger),
 {
     let ghost before = *driver; let ghost initial = *state;
-    let out = driver.begin_edit(ledger,state,none_edit);
+    let out = crate::materialize::edit::begin_edit(driver, ledger,state,none_edit);
     assert(out == Ok(None));
     assert(state.applied && driver.same_except_owner(&before));
     assert(!driver.poisoned && driver.dirty == before.dirty);
@@ -53,7 +53,7 @@ pub(crate) fn ready_bytes(driver:&mut Materialization,ledger:&Ledger,state:&mut 
     requires old(driver).edit_ready(ledger),
 {
     let ghost before = *driver;
-    let out = driver.begin_edit(ledger,state,bytes_edit);
+    let out = crate::materialize::edit::begin_edit(driver, ledger,state,bytes_edit);
     assert(out matches Ok(Some(bytes)) && bytes@ == seq![7u8,9u8]);
     assert(state.applied && driver.same_except_owner(&before));
 }
@@ -62,7 +62,7 @@ pub(crate) fn ready_failure(driver:&mut Materialization,ledger:&Ledger,state:&mu
     requires old(driver).edit_ready(ledger),
 {
     let ghost before = *driver;
-    let out = driver.begin_edit(ledger,state,failed_edit);
+    let out = crate::materialize::edit::begin_edit(driver, ledger,state,failed_edit);
     assert(out == Err(DriveError::Edit(17)));
     assert(state.applied && driver.poisoned && driver.edit_frame(&before));
 }
@@ -98,21 +98,21 @@ pub(crate) fn constructed_edit(format: crate::meta::FormatId) {
         assert(driver.edit_ready(&ledger));
     }
     let mut state = Recording { applied:false,saved:None,fail_apply:false,fail_checkpoint:false };
-    let out = driver.begin_edit(&ledger,&mut state,bytes_edit);
+    let out = crate::materialize::edit::begin_edit(&mut driver, &ledger,&mut state,bytes_edit);
     assert(out matches Ok(Some(bytes)) && bytes@ == seq![7u8,9u8]);
     assert(state.applied && !driver.poisoned);
 }
 
 pub(crate) fn failed_publication(driver:&mut Materialization,ledger:&Ledger,error:Error) {
     let ghost before = *driver;
-    let out:Result<Option<Draft>,DriveError<u8,u8>> = driver.finish_edit(ledger,Err(error));
+    let out:Result<Option<Draft>,DriveError<u8,u8>> = crate::materialize::edit::finish_edit(driver, ledger,Err(error));
     assert(out == Err(DriveError::Stockfoil(error)));
     assert(driver.poisoned_from(&before));
 }
 
 pub(crate) fn acknowledge_published(driver:&mut Materialization,ledger:&Ledger,draft:Draft) {
     let ghost before = *driver;
-    let out:Result<Option<Draft>,DriveError<u8,u8>> = driver.finish_edit(ledger,Ok(draft));
+    let out:Result<Option<Draft>,DriveError<u8,u8>> = crate::materialize::edit::finish_edit(driver, ledger,Ok(draft));
     match out {
         Ok(Some(returned)) => {
             assert(returned == draft);

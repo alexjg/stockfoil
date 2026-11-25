@@ -56,6 +56,42 @@ impl StageTable {
             None => !self.entries_view().contains_key(*token),
         },
     { self.entries.get(token) }
+
+    /// Reserve one reference on an exactly matching entry, or allocate a
+    /// fresh globally unique token for these bytes. Error paths do not edit
+    /// the table (including reference-counter exhaustion).
+    #[verifier::spinoff_prover]
+    pub(crate) fn reserve(&mut self, id: ItemId, hashes: &[CommitHash], members: Vec<Arc<[u8]>>)
+        -> (out: Result<u64, Error>)
+        requires old(self).valid(),
+        ensures final(self).valid(), stage_reservation(old(self).entries_view(), final(self).entries_view(), id, hashes@, members@, out),
+            preserves_stage_data(old(self).entries_view(), final(self).entries_view()),
+            forall|t: u64| #![trigger reference_count(final(self).entries_view(), t)]
+                reference_count(final(self).entries_view(), t) == reference_count(old(self).entries_view(), t)
+                    + if out == Ok(t) { 1nat } else { 0nat },
+    {
+        let ghost before = self.entries@;
+        if let Some(token) = matching_stage(self, &id, hashes, &members) {
+            let entry = self.entries.get_mut(&token).unwrap();
+            let Some(references) = entry.references.checked_add(1) else {
+                assert(self.entries@ =~= before);
+                return Err(Error::Exhausted("staging references"));
+            };
+            entry.references = references;
+            return Ok(token);
+        }
+        #[cfg(verus_keep_ghost)] let mut permit = Tracked(None);
+        let Some(token) = crate::admission::ticket_allocator::next_ticket(#[cfg(verus_keep_ghost)] { &mut permit }) else {
+            return Err(Error::Exhausted("request tickets"));
+        };
+        proof {
+            let tracked point = permit.get().tracked_unwrap();
+            self.issued.borrow_mut().combine_points_to(point);
+            assert(!before.contains_key(token));
+        }
+        self.entries.insert(token, Staged { id, hashes: copy_hashes(hashes), members, references: 1 });
+        Ok(token)
+    }
 }
 
 fn same_hashes(a: &[CommitHash], b: &[CommitHash]) -> (out: bool)
@@ -160,43 +196,7 @@ fn copy_hashes(hashes: &[CommitHash]) -> (out: Vec<CommitHash>)
     out
 }
 
-impl StageTable {
-    /// Reserve one reference on an exactly matching entry, or allocate a
-    /// fresh globally unique token for these bytes. Error paths do not edit
-    /// the table (including reference-counter exhaustion).
-    #[verifier::spinoff_prover]
-    pub(crate) fn reserve(&mut self, id: ItemId, hashes: &[CommitHash], members: Vec<Arc<[u8]>>)
-        -> (out: Result<u64, Error>)
-        requires old(self).valid(),
-        ensures final(self).valid(), stage_reservation(old(self).entries_view(), final(self).entries_view(), id, hashes@, members@, out),
-            preserves_stage_data(old(self).entries_view(), final(self).entries_view()),
-            forall|t: u64| #![trigger reference_count(final(self).entries_view(), t)]
-                reference_count(final(self).entries_view(), t) == reference_count(old(self).entries_view(), t)
-                    + if out == Ok(t) { 1nat } else { 0nat },
-    {
-        let ghost before = self.entries@;
-        if let Some(token) = matching_stage(self, &id, hashes, &members) {
-            let entry = self.entries.get_mut(&token).unwrap();
-            let Some(references) = entry.references.checked_add(1) else {
-                assert(self.entries@ =~= before);
-                return Err(Error::Exhausted("staging references"));
-            };
-            entry.references = references;
-            return Ok(token);
-        }
-        #[cfg(verus_keep_ghost)] let mut permit = Tracked(None);
-        let Some(token) = crate::admission::ticket_allocator::next_ticket(#[cfg(verus_keep_ghost)] { &mut permit }) else {
-            return Err(Error::Exhausted("request tickets"));
-        };
-        proof {
-            let tracked point = permit.get().tracked_unwrap();
-            self.issued.borrow_mut().combine_points_to(point);
-            assert(!before.contains_key(token));
-        }
-        self.entries.insert(token, Staged { id, hashes: copy_hashes(hashes), members, references: 1 });
-        Ok(token)
-    }
-}
+
 
 /// Release one reference, not the whole shared staging entry. Absent tokens
 /// are a no-op, as in the previous native stager.

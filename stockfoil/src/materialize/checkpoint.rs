@@ -174,55 +174,7 @@ impl Checkpoint {
         if old == Some(true) { self.rejected.insert(hash, true); }
         old.is_none()
     }
-}
 
-impl Default for Checkpoint {
-    fn default() -> (out: Self)
-        ensures out.follow_view() is Working, out.cursor_view().delivery_view().len() == 0,
-            out.cursor_view().target_view().heads_view().len() == 0, out.rejected_view().is_empty(), out.progress_view() is None,
-    { Self::new(Follow::Working) }
-}
-
-impl Clone for Checkpoint {
-    fn clone(&self) -> (out: Self) ensures out.same(self),
-    {
-        let in_progress = match &self.in_progress { None => None, Some(p) => Some(p.clone()) };
-        Self { follow: self.follow.clone(), cursor: self.cursor.clone(), rejected: self.rejected.clone(), in_progress }
-    }
-}
-
-broadcast use {vstd::seq::group_seq_lemmas,vstd::seq_lib::group_seq_properties};
-
-fn encode_frame(out:&mut Vec<u8>,cursor:&MaterializationCursor)
-    ensures exists|bytes:Seq<u8>| framed(cursor,bytes) && final(out)@ == old(out)@+bytes,
-{
-    let ghost prefix = out@;
-    let body = cursor.to_bytes();
-    encode_u64(out,body.len() as u64);
-    out.extend_from_slice(&body);
-    proof {
-        let bytes = vstd::bytes::spec_u64_to_le_bytes(body.len() as u64)+body@;
-        assert(framed(cursor,bytes));
-        assert(out@ == prefix+bytes);
-    }
-}
-
-fn decode_frame(r:&mut Reader<'_>) -> (out:Result<MaterializationCursor,Error>)
-    ensures match out {
-        Ok(cursor) => parse_frame(old(r).unread()) == Some((cursor.codec_data(),final(r).unread())),
-        Err(e) => e is Malformed && parse_frame(old(r).unread()) is None,
-    },
-{
-    proof { reveal(parse_frame); }
-    let ghost original = r.unread();
-    let len = r.count(1)?;
-    let body = r.take(len)?;
-    assert(body@ =~= original.subrange(8,8+len));
-    assert(r.unread() =~= original.skip(8+len));
-    MaterializationCursor::from_bytes(body)
-}
-
-impl Checkpoint {
     /// A deterministic, versioned encoding. Permission maps and rejected sets
     /// are encoded in sorted key order, independent of map insertion order.
     pub fn to_bytes(&self) -> (out:Vec<u8>)
@@ -283,6 +235,54 @@ impl Checkpoint {
         Ok(Self { follow,cursor,rejected,in_progress })
     }
 }
+
+impl Default for Checkpoint {
+    fn default() -> (out: Self)
+        ensures out.follow_view() is Working, out.cursor_view().delivery_view().len() == 0,
+            out.cursor_view().target_view().heads_view().len() == 0, out.rejected_view().is_empty(), out.progress_view() is None,
+    { Self::new(Follow::Working) }
+}
+
+impl Clone for Checkpoint {
+    fn clone(&self) -> (out: Self) ensures out.same(self),
+    {
+        let in_progress = match &self.in_progress { None => None, Some(p) => Some(p.clone()) };
+        Self { follow: self.follow.clone(), cursor: self.cursor.clone(), rejected: self.rejected.clone(), in_progress }
+    }
+}
+
+broadcast use {vstd::seq::group_seq_lemmas,vstd::seq_lib::group_seq_properties};
+
+fn encode_frame(out:&mut Vec<u8>,cursor:&MaterializationCursor)
+    ensures exists|bytes:Seq<u8>| framed(cursor,bytes) && final(out)@ == old(out)@+bytes,
+{
+    let ghost prefix = out@;
+    let body = cursor.to_bytes();
+    encode_u64(out,body.len() as u64);
+    out.extend_from_slice(&body);
+    proof {
+        let bytes = vstd::bytes::spec_u64_to_le_bytes(body.len() as u64)+body@;
+        assert(framed(cursor,bytes));
+        assert(out@ == prefix+bytes);
+    }
+}
+
+fn decode_frame(r:&mut Reader<'_>) -> (out:Result<MaterializationCursor,Error>)
+    ensures match out {
+        Ok(cursor) => parse_frame(old(r).unread()) == Some((cursor.codec_data(),final(r).unread())),
+        Err(e) => e is Malformed && parse_frame(old(r).unread()) is None,
+    },
+{
+    proof { reveal(parse_frame); }
+    let ghost original = r.unread();
+    let len = r.count(1)?;
+    let body = r.take(len)?;
+    assert(body@ =~= original.subrange(8,8+len));
+    assert(r.unread() =~= original.skip(8+len));
+    MaterializationCursor::from_bytes(body)
+}
+
+
 
 } // verus!
 

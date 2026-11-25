@@ -137,9 +137,7 @@ impl<'a> Reader<'a> {
     {
         if self.0.is_empty() { Ok(()) } else { Err(Error::Malformed("trailing bytes")) }
     }
-}
 
-impl<'a> Reader<'a> {
     pub(crate) fn number(&mut self) -> (out: Result<usize,Error>)
         ensures match out {
             Ok(value) => exists|n: int| canonical_u32(old(self).unread(),n) && number_model(old(self).unread()) == Ok((n,value as u64)) && value == groups(old(self).unread(),n as nat)
@@ -186,5 +184,7 @@ impl<'a> Reader<'a> {
         }
     }
 }
+
+
 
 } // verus!

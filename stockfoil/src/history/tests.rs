@@ -79,14 +79,20 @@ fn fragment_members_are_ancestry_differences() {
         if level == 0 {
             continue;
         }
-        let boundary: Vec<_> = h.fragment_boundary(idx, level).into_iter().collect();
+        let boundary: Vec<_> =
+            crate::history::fragment_selection::fragment_boundary(&h, idx, level)
+                .into_iter()
+                .collect();
         let mut expected: HashSet<_> = naive_ancestry(&h, idx);
         for &b in &boundary {
             for x in naive_ancestry(&h, b) {
                 expected.remove(&x);
             }
         }
-        let got: HashSet<_> = h.fragment_members(idx, &boundary).into_iter().collect();
+        let got: HashSet<_> =
+            crate::history::fragment_selection::fragment_members(&h, idx, &boundary)
+                .into_iter()
+                .collect();
         assert_eq!(got, expected);
     }
 }
@@ -101,10 +107,13 @@ fn deeper_fragments_retire_the_fragments_they_cover() {
     let keys = |h: &History| h.inventory.keys().copied().collect::<Vec<_>>();
     assert_eq!(
         keys(&h),
-        vec![export::Key::Commit(mid), export::Key::Fragment(d1)]
+        vec![
+            export_data::Key::Commit(mid),
+            export_data::Key::Fragment(d1)
+        ]
     );
     let d2 = commit(&mut h, &a, vec![mid], 2, "d2");
-    assert_eq!(keys(&h), vec![export::Key::Fragment(d2)]);
+    assert_eq!(keys(&h), vec![export_data::Key::Fragment(d2)]);
     assert!(
         h.topology
             .nodes()
@@ -172,7 +181,7 @@ fn drafts_admit_standalone_when_fragment_evidence_lies_elsewhere() {
     assert!(h.is_admitted(&a_hash) && h.is_admitted(&h1));
     let d = commit(&mut h, &carol, vec![a_hash], 1, "d");
     assert!(h.is_admitted(&d));
-    assert!(h.inventory.contains_key(&export::Key::Commit(d)));
+    assert!(h.inventory.contains_key(&export_data::Key::Commit(d)));
 }
 
 #[test]
@@ -236,7 +245,7 @@ fn local_fragment_waits_for_its_boundary_and_keeps_only_covering_evidence() {
     assert!(sign(&mut h, boundary).contains(&expected));
     assert!(h.is_admitted(&mid));
     assert!(h.is_admitted(&head));
-    let cert = &h.inventory[&export::Key::Fragment(head)];
+    let cert = &h.inventory[&export_data::Key::Fragment(head)];
     assert_eq!(cert.id, expected);
     assert_eq!(cert.evidence.len(), 1);
     assert_eq!(cert.evidence[0].commit, head);

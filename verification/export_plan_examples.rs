@@ -59,7 +59,7 @@ pub(crate) fn fully_acknowledged_plan_is_not_repeated(plan: &mut ExportPlan, cap
     let cursor = completed_cursor(plan);
     let restored = crate::export_cursor_examples::restore(&cursor);
     assert(restored.items_view() =~= latest.export_inventory());
-    let out = latest.capture_compact(&restored);
+    let out = crate::history::export_plan::capture_compact(&latest, &restored);
     proof {
         out.capture_facts(latest, &restored);
         let now = latest.export_inventory();

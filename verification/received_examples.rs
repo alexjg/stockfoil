@@ -27,10 +27,10 @@ pub(crate) fn checked_existing_step(history: &mut History, hashes: &[CommitHash]
 {
     let ghost before = *history;
     if target >= hashes.len() { return false; }
-    if history.check_received_members(hashes,members).is_err() { return false; }
+    if crate::history::received_metadata::check_received_members(&history, hashes,members).is_err() { return false; }
     let external = received_dependencies::collect_external(members);
     let deps = received_dependencies::dependencies(&external,id);
-    if history.first_unadmitted(&deps).is_some() { return false; }
+    if crate::history::received_dependencies::first_unadmitted(&history, &deps).is_some() { return false; }
     let mut i = 0usize;
     while i < target
         invariant i <= target < hashes.len(), *history == before, history.admission_safe(),
@@ -54,7 +54,7 @@ pub(crate) fn checked_existing_step(history: &mut History, hashes: &[CommitHash]
         assert(received_dependencies::external_refs(members@).subset_of(history.admitted_hashes()));
         history.received_parent_readiness(hashes@,members@,target as int);
     }
-    history.admit_node(idx);
+    crate::history::admission_state::admit_node(history, idx);
     true
 }
 
@@ -72,7 +72,7 @@ pub(crate) fn received_root_checks() {
     assert(history.event_author(h) == alice);
     let hashes = vec![h];
     let wrong = vec![MemberShape {author:bob,parents:vec![]}];
-    let error = history.check_received_members(&hashes,&wrong);
+    let error = crate::history::received_metadata::check_received_members(&history, &hashes,&wrong);
     assert(error is Err);
     let ghost before = history;
     let bad = checked_existing_step(&mut history,&hashes,&wrong,&ItemId::Commit(h),0);
@@ -84,7 +84,7 @@ pub(crate) fn received_root_checks() {
     assert(crate::meta::links_valid(correct@));
     assert(crate::meta::resolved_parents(hashes@,correct@[0]) =~= Seq::<CommitHash>::empty());
     assert(history.received_matches(hashes@,correct@));
-    let valid = history.check_received_members(&hashes,&correct);
+    let valid = crate::history::received_metadata::check_received_members(&history, &hashes,&correct);
     assert(valid is Ok);
     proof { reveal_with_fuel(received_dependencies::external_prefix,2); reveal_with_fuel(received_dependencies::row_external,2); }
     assert(received_dependencies::external_refs(correct@) =~= Set::<CommitHash>::empty());
@@ -103,16 +103,16 @@ pub(crate) fn malformed_links_and_scope() {
     let future = vec![MemberShape {author:a,parents:vec![ParentRef::Member(0)]}];
     assert(future@[0].parents@[0] == ParentRef::Member(0));
     assert(!crate::meta::links_valid(future@));
-    let rejected = history.check_received_members(&vec![h],&future);
+    let rejected = crate::history::received_metadata::check_received_members(&history, &vec![h],&future);
     assert(rejected is Err);
-    let mismatch = history.check_received_members(&vec![],&future);
+    let mismatch = crate::history::received_metadata::check_received_members(&history, &vec![],&future);
     assert(mismatch is Err);
     // This guard intentionally does not establish signature validity, unique
     // hashes, placement or byte reconstruction. Unknown repeated hashes pass.
     let duplicate = vec![MemberShape {author:a,parents:vec![]},MemberShape {author:a,parents:vec![]}];
     assert(!history.known(h));
     assert(crate::meta::links_valid(duplicate@));
-    let accepted = history.check_received_members(&vec![h,h],&duplicate);
+    let accepted = crate::history::received_metadata::check_received_members(&history, &vec![h,h],&duplicate);
     assert(accepted is Ok);
 }
 } // verus!

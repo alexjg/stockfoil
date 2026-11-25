@@ -23,7 +23,7 @@ pub(crate) fn checked_fragment_handoff(history: &mut History, value: &crate::adm
     let ghost before = *history;
     if let Ok(Readiness::Ready { .. }) = received_readiness::readiness(history, value) {
         proof { history.attested_core_facts(); }
-        let result = history.publish_reconstructed_members(&value.hashes, &value.meta.members, payloads);
+        let result = crate::history::received_handoff::publish_reconstructed_members(history, &value.hashes, &value.meta.members, payloads);
         if let Ok((_, indices)) = result {
             proof {
                 before.attested_core_facts(); before.admission_facts(); history.admission_facts();
@@ -70,7 +70,7 @@ pub(crate) fn phase_contract(history: &mut History, hashes: &[CommitHash], shape
         forall|i: int| 0 <= i < hashes.len() && !old(history).known(hashes[i]) ==> i < payloads.len(),
 {
     let ghost before = *history;
-    let result = history.publish_received_members(hashes,shapes,payloads);
+    let result = crate::history::received_publication::publish_received_members(history, hashes,shapes,payloads);
     match result {
         Err(_) => { assert(*history == before); },
         Ok((members,indices)) => {
@@ -113,13 +113,13 @@ pub(crate) fn new_members_and_retransmission() {
     assert(history.received_matches(hashes@,shapes@));
     proof { reveal_with_fuel(received_dependencies::external_prefix,3); reveal_with_fuel(received_dependencies::row_external,3); }
     assert(received_dependencies::external_refs(shapes@) =~= Set::<CommitHash>::empty());
-    let (members,indices) = history.publish_received_members(&hashes,&shapes,&vec![11,12]).unwrap();
+    let (members,indices) = crate::history::received_publication::publish_received_members(&mut history, &hashes,&shapes,&vec![11,12]).unwrap();
     assert(members.len() == 2 && indices.len() == 2 && indices@.no_duplicates());
     assert(members@[0].newly_delivered && members@[1].newly_delivered);
     assert(members@[0].payload == 11 && members@[1].payload == 12);
     assert(history.event_parents(h1) =~= seq![h0,h0]);
     assert(history.admitted_hashes() =~= Set::empty().insert(h0).insert(h1));
-    let (again,_) = history.publish_received_members(&hashes,&shapes,&[]).unwrap();
+    let (again,_) = crate::history::received_publication::publish_received_members(&mut history, &hashes,&shapes,&[]).unwrap();
     assert(!again@[0].newly_delivered && !again@[1].newly_delivered);
     assert(again@[0].payload == 11 && again@[1].payload == 12);
     assert(history.inventory@.is_empty() && history.signatures@.is_empty());
@@ -144,7 +144,7 @@ pub(crate) fn late_conflict_preserves_history() {
     proof { reveal_with_fuel(received_dependencies::external_prefix,3); reveal_with_fuel(received_dependencies::row_external,2); }
     assert(received_dependencies::external_refs(shapes@) =~= Set::<CommitHash>::empty());
     let ghost before = history;
-    let result = history.publish_received_members(&hashes,&shapes,&vec![11,12]);
+    let result = crate::history::received_publication::publish_received_members(&mut history, &hashes,&shapes,&vec![11,12]);
     assert(result is Err && history == before);
     assert(!history.known(fresh));
 }

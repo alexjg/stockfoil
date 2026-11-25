@@ -39,7 +39,7 @@ pub(crate) fn completed_session_through_member_publication(history: &mut History
             assert forall|i: int| 0 <= i < value.hashes.contents().len() && !history.known(value.hashes.contents()[i]) implies i < ids.len() by {}
             assert(history.handoff_ready(value.hashes.contents(),value.meta.members@,ids@));
         }
-        let result=history.publish_reconstructed_members(&value.hashes,&value.meta.members,&ids);
+        let result=crate::history::received_handoff::publish_reconstructed_members(history, &value.hashes,&value.meta.members,&ids);
         assert(result is Ok);
         assert(value.hashes.contents().to_set().subset_of(history.admitted_hashes()));
     }

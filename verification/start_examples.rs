@@ -40,7 +40,7 @@ pub(crate) fn partial_start_resumes(history: &History, checkpoint: Checkpoint, p
 {
     let mut driver = Materialization::resume(checkpoint, supports);
     proof { driver.representation(); }
-    let result = driver.start_history(history, permissions);
+    let result = crate::materialize::start::start_history(&mut driver, history, permissions);
     proof {
         if let Err(error) = result {
             let input = choose|input: Inputs| input.matches(history, &checkpoint, permissions, supports) && input.construction_error(history, error);
@@ -65,7 +65,7 @@ pub(crate) fn start_to_batch(history: &History, checkpoint: Checkpoint, permissi
 {
     let mut driver = Materialization::resume(checkpoint, supports);
     proof { driver.initial_facts(); driver.representation(); }
-    driver.start_history(history, permissions)?;
+    crate::materialize::start::start_history(&mut driver, history, permissions)?;
     let ghost input = choose|input: Inputs| input.matches(history, &checkpoint, permissions, supports) && input.started(history, &driver.source.unwrap());
     let source = driver.source.as_mut().unwrap();
     let ghost authorized = source.after_members();
@@ -160,7 +160,7 @@ pub(crate) fn invalid_partial_count_preserves_existing_source(driver: &mut Mater
 {
     let ghost before = *driver;
     let ghost checkpoint = driver.checkpoint;
-    let result = driver.start_history(history, permissions);
+    let result = crate::materialize::start::start_history(driver, history, permissions);
     proof {
         if result is Ok {
             let input = choose|input: Inputs| input.matches(history, &checkpoint, permissions, before.supports_visibility_changes)

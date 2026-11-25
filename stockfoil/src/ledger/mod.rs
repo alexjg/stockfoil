@@ -228,7 +228,7 @@ impl Ledger {
                 }
             }
         }
-        self.history.prepare_metadata(self.author(),parents)
+        crate::history::publication::prepare_metadata(&self.history, self.author(),parents)
     }
 
     /// Feed canonical bytes to this builder and your storage in any chunking.

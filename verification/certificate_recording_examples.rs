@@ -34,7 +34,7 @@ pub(crate) fn actual_signature_loop_records_exact_rows() {
     let signature = Signature([7; 64]);
     let evidence = vec![SignatureEvidence { author: second_author, commit: hash, signature }];
     let ghost before = history.signature_rows();
-    history.record_signatures(&evidence);
+    crate::history::certificate_recording::record_signatures(&mut history, &evidence);
     let key = Key::of(&ItemId::Commit(hash));
     assert(key == Key::Commit(hash));
     proof {
@@ -249,7 +249,7 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
     // The staydown entry form: admit the pending member first, so it is
     // admitted but not yet covered by any inventory entry.
     let ghost pre_admit = history;
-    history.admit_node(root_idx);
+    crate::history::admission_state::admit_node(&mut history, root_idx);
     proof {
         assert(history.marked_effect(&pre_admit, root_idx));
         assert(pre_admit.parents_admitted(root_idx)) by {
@@ -339,7 +339,7 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
             && root_ev[i].author == history.author_of_node(root_idx@ as int)
             && root_ev[i].commit == root_hash);
     }
-    history.record_commit_certificate(root_hash, root_ev, &root_members, Ghost(root_ev_view));
+    crate::history::certificate_recording::record_commit_certificate(&mut history, root_hash, root_ev, &root_members, Ghost(root_ev_view));
     assert(history.signatures_valid());
     assert(history.attested_core());
     // Consumer witness for S2(b): the recorded core has no nested member
@@ -485,7 +485,7 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
     }
     // The staydown entry form: admit the pending members first.
     let ghost pre_admit2 = history;
-    history.admit_node(outer_idx);
+    crate::history::admission_state::admit_node(&mut history, outer_idx);
     proof {
         assert(history.marked_effect(&pre_admit2, outer_idx));
         assert(pre_admit2.parents_admitted(outer_idx)) by {
@@ -707,7 +707,7 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
         history.establish_member_evidence_covers_witness(frag_members@, outer_ev_view);
     }
     let ghost pre_fragment = history;
-    history.record_fragment_certificate(range, outer_ev, &frag_members, Ghost(outer_ev_view));
+    crate::history::certificate_recording::record_fragment_certificate(&mut history, range, outer_ev, &frag_members, Ghost(outer_ev_view));
     assert(history.signatures_valid());
     assert(history.attested_core());
     // Consumer witness for S2(b): the recorded core has no nested member
@@ -795,7 +795,7 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
     }
 
     if history.epoch() < u64::MAX {
-        history.bump_epoch();
+        crate::history::certificate_recording::bump_epoch(&mut history);
         assert(history.signatures_valid());
     }
 
@@ -805,7 +805,7 @@ pub(crate) fn accepted_signature_recording_preserves_validity_through_staydown(
         assert(outer_idx@ < history.topology.nodes_view().len());
         assert(history.topology.nodes_view()[outer_idx@ as int].hash == outer_hash);
     }
-    let found_outer = history.author_signature(outer_idx, second_author);
+    let found_outer = crate::history::certificate_recording::author_signature(&history, outer_idx, second_author);
     assert(found_outer == Some(sig_outer)) by {
         let before_rows = pre_fragment.signature_rows();
         let spec_rows2 = recording::signature_extension(

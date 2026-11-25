@@ -30,4 +30,19 @@ pub(crate) struct Certificate {
     pub evidence: Vec<SignatureEvidence>,
 }
 
+
+impl Key {
+    pub(crate) fn of(id: &ItemId) -> (out: Self)
+        ensures out == match id {
+            ItemId::Commit(h) => Key::Commit(*h),
+            ItemId::Fragment(r) => Key::Fragment(r.head),
+        },
+    {
+        match id {
+            ItemId::Commit(h) => Key::Commit(*h),
+            ItemId::Fragment(r) => Key::Fragment(r.head),
+        }
+    }
+}
+
 } // verus!

@@ -128,6 +128,210 @@ impl History {
     {
         Ancestry::new(self, heads, permissions)
     }
+
+    /// Delivered commits outside the causal past of `heads`, drafts included,
+    /// regardless of permissions. Unknown heads are errors. Results are lazy,
+    /// exact-sized and in canonical ancestor-first, smallest-ready-hash order.
+    pub fn commits_since(&self, heads:&[CommitHash]) -> (out:Result<Commits<'_>,Error>)
+        ensures match out {
+            Err(e) => e matches Error::UnknownCommit(h) && heads@.contains(h) && !self.known(h),
+            Ok(iter) => (forall|i:int| 0 <= i < heads.len() ==> self.known(heads[i]))
+                && iter.history_view() == self
+                && iter.remaining_hashes() == self.read_state().hashes.dom().difference(self.causal_from(heads@)),
+        },
+    {
+        proof { self.representation(); self.topology.established(); }
+        let before = crate::history::change_plan::delivery(&self.topology,heads)?;
+        let after = self.topology.delivered_clock();
+        proof { crate::history::change_plan::causal_coordinates(&self.topology,&after,crate::head_refinement::all(self.graph_view())); }
+        let iter = Commits::new(self,&after,&before);
+        proof {
+            self.topology.hash_facts(); self.topology.permission_facts(); self.topology.traversal_facts(); self.topology.metadata_facts();
+            assert forall|h:CommitHash| iter.remaining_hashes().contains(h) ==
+                self.read_state().hashes.dom().difference(self.causal_from(heads@)).contains(h) by {
+                if self.known(h) {
+                    let n = self.read_state().hashes[h];
+                    assert(crate::head_refinement::all(self.graph_view()).contains(n@ as int));
+                    assert(after.contents().contains_key(self.read_state().labels[n@ as int]));
+                    assert(crate::history::clock::below(after.lookup(self.read_state().labels[n@ as int]),n@ as usize));
+                    crate::history::commits::delta_at(&self.topology,&after,&before,self.read_state().hashes[h]);
+                }
+            }
+            assert(iter.remaining_hashes() =~= self.read_state().hashes.dom().difference(self.causal_from(heads@)));
+        }
+        Ok(iter)
+    }
+
+    pub(crate) fn node(&self,idx: NodeIdx) -> (out: &Node<CommitHash,PayloadId,Cache>)
+        requires idx@ < self.topology.nodes_view().len(),
+        ensures *out == self.topology.nodes_view()[idx@ as int],
+    {&self.topology.nodes()[idx.index()]}
+
+    pub(crate) fn parent_nodes(&self,idx: NodeIdx) -> (out: &[NodeIdx])
+        requires idx@ < self.topology.nodes_view().len(),
+        ensures out@ == storage::parents(self.topology.nodes_view()[idx@ as int],self.topology.ids_view()),
+            forall|i: int| 0 <= i < out.len() ==> out@[i]@ < idx@,
+    {
+        proof {self.topology.metadata_facts();}
+        let node=self.node(idx);storage::parent_slice(node,self.topology.parent_ids())
+    }
+
+    pub(crate) fn author_of(&self,idx: NodeIdx) -> (out: Author)
+        requires idx@ < self.topology.nodes_view().len(),
+        ensures out == self.topology.owners_view()[self.topology.nodes_view()[idx@ as int].chain as int],
+    {
+        proof {self.topology.metadata_facts();}
+        let node=self.node(idx);self.topology.chain_authors()[node.chain as usize]
+    }
+
+    pub(crate) fn clock_for_heads(&self,heads: &[NodeIdx]) -> (out: Arc<Clock>)
+        requires forall|i: int| 0 <= i < heads.len() ==> heads@[i]@ < self.topology.nodes_view().len(),
+        ensures out.valid(),forall|a: usize| a < self.topology.nodes_view().len() ==> crate::history::clock::below(out.lookup(self.topology.nodes_view()[a as int].chain),a)
+            == crate::graph::history(self.graph_view(),crate::storage_refinement::parent_set(heads@)).contains(a as int),
+    {
+        proof {self.representation();self.topology.established();}
+        self.topology.clock_for_heads(heads)
+    }
+
+    pub(crate) fn contains(&self,clock: &Clock,idx: NodeIdx) -> (out: bool)
+        requires clock.valid(),idx@ < self.topology.nodes_view().len(),
+        ensures out == crate::history::clock::below(clock.lookup(self.topology.nodes_view()[idx@ as int].chain),idx@ as usize),
+    {clock.contains(self.node(idx).chain,idx)}
+
+    /// Start receiving one stored item (header and body, as one blob). The
+    /// host that answers the operation's requests decides which item that is.
+    pub fn receive(&self, options: ReceiveOptions) -> (out: Admission)
+        ensures out.fresh_from(self.history_id(), options),
+    {
+        Admission::with_format(self.id(), options.format, options.limits, options.read_size,
+            options.decode_capacity, options.quantum)
+    }
+
+    pub(crate) fn event_metadata(&self, hash: &CommitHash) -> (out: (Author, Vec<CommitHash>))
+        requires self.known(*hash),
+        ensures out.0 == self.event_author(*hash), out.1@ == self.event_parents(*hash),
+    {
+        proof { self.representation(); self.topology.established(); self.topology.metadata_facts(); }
+        let idx = self.topology.by_hash().get(hash).unwrap();
+        let nodes = self.topology.nodes();
+        let node = &nodes[idx.index()];
+        let author = self.topology.chain_authors()[node.chain as usize];
+        let ids = self.topology.parent_ids();
+        let mut parents = Vec::with_capacity(node.parents_len as usize);
+        let mut i = 0usize;
+        while i < node.parents_len as usize
+            invariant i <= node.parents_len, parents.len() == i,
+                nodes@ == self.topology.nodes_view(), ids@ == self.topology.ids_view(),
+                *node == nodes[self.read_state().hashes[*hash]@ as int],
+                node.parents_start + node.parents_len <= ids.len(),
+                forall|j: int| node.parents_start <= j < node.parents_start + node.parents_len ==> ids[j]@ < nodes.len(),
+                forall|j: int| 0 <= j < i ==> parents[j] == self.event_parents(*hash)[j],
+            decreases node.parents_len - i,
+        {
+            parents.push(nodes[ids[node.parents_start + i].index()].hash);
+            i += 1;
+        }
+        assert(parents@ =~= self.event_parents(*hash));
+        (author, parents)
+    }
+
+    pub(crate) fn captured_delivery_heads(&self) -> (out: Vec<CommitHash>)
+        ensures out@.to_set() == self.delivered_heads_set(), out@.no_duplicates(), vstd::std_specs::btree::increasing_seq(out@),
+    { sorted_hashes(self.topology.heads()) }
+
+    /// Select stored working/signed heads or preserve the exact pin, and copy current policy.
+    /// Signed-head selection is a storage statement, not a proof of authentication.
+    pub(crate) fn follow_view(&self, follow: &Follow, permissions: &WritePermissions) -> (out: ViewPoint)
+        ensures self.follow_target(follow, permissions, &out),
+            follow is Signed && self.admission_safe() ==>
+                self.causal_from(out.heads_view()) == self.admitted_hashes(),
+    {
+        let heads = match follow {
+            Follow::Working => self.captured_delivery_heads(),
+            Follow::Signed => sorted_hashes(&self.admitted_heads),
+            Follow::Pinned(heads) => heads.clone(),
+        };
+        let out = ViewPoint::from_parts(heads, permissions.clone());
+        proof {
+            if follow is Signed && self.admission_safe() {
+                self.signed_past_exact(out.heads_view());
+            }
+        }
+        out
+    }
+
+    pub(crate) fn payload_for_correction(&self, hash: &CommitHash) -> (out: PayloadId)
+        requires self.known(*hash),
+        ensures out == self.correction_payload(*hash),
+    {
+        proof { self.representation(); self.topology.metadata_facts(); }
+        let idx = self.topology.by_hash().get(hash).unwrap();
+        self.topology.nodes()[idx.index()].payload
+    }
+
+    // ---- public verified entry points ----
+
+    /// Whether `hash` is authenticated history (not merely a local draft).
+    pub fn is_admitted(&self, hash: &CommitHash) -> (out: bool)
+        ensures out == self.admitted_hashes().contains(*hash),
+    { crate::history::admission_state::is_admitted_checked(self, hash) }
+
+    /// Increments when history changes; dependency waiters can retry after it changes.
+    pub fn epoch(&self) -> (out: u64)
+        ensures out == self.epoch_view(),
+    { crate::history::publication::epoch_checked(self) }
+
+    /// Every parent must be delivered. Parent order and repetitions are part of identity.
+    pub fn begin_commit(&self, author: Author, parents: Vec<CommitHash>) -> (out: Result<CommitBuilder, Error>)
+        ensures match out {
+            Ok(builder) => builder.author_view() == author && builder.parents_view() == parents@ && builder.payload_view().len() == 0
+                && forall|i: int| 0 <= i < parents.len() ==> self.known(parents[i]),
+            Err(e) => self.preparation_error(parents@, e),
+        },
+    { crate::history::publication::begin_commit_checked(self, author, parents) }
+
+    /// Deliver an unadmitted local commit (see [`CommitBuilder`](crate::CommitBuilder)).
+    /// Duplicate hashes retain the original record and payload ID, even if the
+    /// supplied metadata differs. Missing parents and exhausted counters return
+    /// errors without publishing a node or changing the epoch.
+    pub fn publish_commit(&mut self, prepared: Prepared, payload: PayloadId) -> (out: Result<Delivered, Error>)
+        ensures old(self).admission_safe() && old(self).replay_grounded() ==> final(self).replay_grounded(),
+            final(self).publish_outcome(old(self), &prepared, payload, out),
+            old(self).stored_depths_valid() ==> final(self).stored_depths_valid(),
+            old(self).signatures_valid() ==> final(self).signatures_valid(),
+            old(self).inventory_boundaries_known() ==> final(self).inventory_boundaries_known(),
+            old(self).admission_safe() ==> final(self).admission_safe()
+                && final(self).admitted_hashes() == old(self).admitted_hashes(),
+            old(self).attested_core() ==> final(self).attested_core(),
+            old(self).admission_safe() ==> final(self).receive_progress_from(old(self)),
+            old(self).draft_admission_ready() && final(self).draft_work_bounded() ==>
+                final(self).draft_admission_ready(),
+            out is Err ==> *final(self) == *old(self),
+            final(self).history_id() == old(self).history_id(),
+    { crate::history::publication::publish_commit_checked(self, prepared, payload) }
+
+    /// Attach `author`'s signature to an unadmitted local commit and admit all
+    /// signed drafts whose certificates become complete. Rejections, including
+    /// exhausted history epochs, leave the history untouched.
+    pub fn sign(&mut self, author: Author, hash: CommitHash, signature: Signature) -> (out: Result<Vec<ItemId>, Error>)
+        requires old(self).draft_admission_ready(),
+        ensures old(self).replay_grounded() ==> final(self).replay_grounded(),
+            final(self).draft_admission_ready(), final(self).receive_progress_from(old(self)),
+            final(self).sign_outcome(old(self), hash, author, signature, out),
+    { crate::history::draft_admission::sign_checked(self, author, hash, signature) }
+
+    /// Plan an owned, incrementally replayable export relative to the
+    /// destination's acknowledged items.
+    pub fn export(&self, cursor: &ExportCursor) -> (out: ExportPlan)
+        requires self.inventory_keys_valid(), self.replay_grounded(),
+        ensures self.export_delta(cursor, &out), self.export_delta_snapshot(cursor, &out), self.export_plan_ready(&out),
+    { crate::history::replay_delta::export_checked(self, cursor) }
+
+    /// Build the metadata and member list for one planned item.
+    pub fn export_item(&self, plan: &ExportPlan, index: usize) -> (out: Result<ExportItem, Error>)
+        requires self.export_item_ready(plan, index),
+        ensures self.export_item_outcome(plan, index, out),
+    { crate::history::export_item::export_item_checked(self, plan, index) }
 }
 
 /// The causal past of some heads, inclusive, with participation under the
@@ -297,223 +501,19 @@ impl Ancestry {
     }
 }
 
-impl History {
-    /// Delivered commits outside the causal past of `heads`, drafts included,
-    /// regardless of permissions. Unknown heads are errors. Results are lazy,
-    /// exact-sized and in canonical ancestor-first, smallest-ready-hash order.
-    pub fn commits_since(&self, heads:&[CommitHash]) -> (out:Result<Commits<'_>,Error>)
-        ensures match out {
-            Err(e) => e matches Error::UnknownCommit(h) && heads@.contains(h) && !self.known(h),
-            Ok(iter) => (forall|i:int| 0 <= i < heads.len() ==> self.known(heads[i]))
-                && iter.history_view() == self
-                && iter.remaining_hashes() == self.read_state().hashes.dom().difference(self.causal_from(heads@)),
-        },
-    {
-        proof { self.representation(); self.topology.established(); }
-        let before = crate::history::change_plan::delivery(&self.topology,heads)?;
-        let after = self.topology.delivered_clock();
-        proof { crate::history::change_plan::causal_coordinates(&self.topology,&after,crate::head_refinement::all(self.graph_view())); }
-        let iter = Commits::new(self,&after,&before);
-        proof {
-            self.topology.hash_facts(); self.topology.permission_facts(); self.topology.traversal_facts(); self.topology.metadata_facts();
-            assert forall|h:CommitHash| iter.remaining_hashes().contains(h) ==
-                self.read_state().hashes.dom().difference(self.causal_from(heads@)).contains(h) by {
-                if self.known(h) {
-                    let n = self.read_state().hashes[h];
-                    assert(crate::head_refinement::all(self.graph_view()).contains(n@ as int));
-                    assert(after.contents().contains_key(self.read_state().labels[n@ as int]));
-                    assert(crate::history::clock::below(after.lookup(self.read_state().labels[n@ as int]),n@ as usize));
-                    crate::history::commits::delta_at(&self.topology,&after,&before,self.read_state().hashes[h]);
-                }
-            }
-            assert(iter.remaining_hashes() =~= self.read_state().hashes.dom().difference(self.causal_from(heads@)));
-        }
-        Ok(iter)
-    }
-}
 
-impl History {
-    pub(crate) fn node(&self,idx: NodeIdx) -> (out: &Node<CommitHash,PayloadId,Cache>)
-        requires idx@ < self.topology.nodes_view().len(),
-        ensures *out == self.topology.nodes_view()[idx@ as int],
-    {&self.topology.nodes()[idx.index()]}
 
-    pub(crate) fn parent_nodes(&self,idx: NodeIdx) -> (out: &[NodeIdx])
-        requires idx@ < self.topology.nodes_view().len(),
-        ensures out@ == storage::parents(self.topology.nodes_view()[idx@ as int],self.topology.ids_view()),
-            forall|i: int| 0 <= i < out.len() ==> out@[i]@ < idx@,
-    {
-        proof {self.topology.metadata_facts();}
-        let node=self.node(idx);storage::parent_slice(node,self.topology.parent_ids())
-    }
 
-    pub(crate) fn author_of(&self,idx: NodeIdx) -> (out: Author)
-        requires idx@ < self.topology.nodes_view().len(),
-        ensures out == self.topology.owners_view()[self.topology.nodes_view()[idx@ as int].chain as int],
-    {
-        proof {self.topology.metadata_facts();}
-        let node=self.node(idx);self.topology.chain_authors()[node.chain as usize]
-    }
 
-    pub(crate) fn clock_for_heads(&self,heads: &[NodeIdx]) -> (out: Arc<Clock>)
-        requires forall|i: int| 0 <= i < heads.len() ==> heads@[i]@ < self.topology.nodes_view().len(),
-        ensures out.valid(),forall|a: usize| a < self.topology.nodes_view().len() ==> crate::history::clock::below(out.lookup(self.topology.nodes_view()[a as int].chain),a)
-            == crate::graph::history(self.graph_view(),crate::storage_refinement::parent_set(heads@)).contains(a as int),
-    {
-        proof {self.representation();self.topology.established();}
-        self.topology.clock_for_heads(heads)
-    }
 
-    pub(crate) fn contains(&self,clock: &Clock,idx: NodeIdx) -> (out: bool)
-        requires clock.valid(),idx@ < self.topology.nodes_view().len(),
-        ensures out == crate::history::clock::below(clock.lookup(self.topology.nodes_view()[idx@ as int].chain),idx@ as usize),
-    {clock.contains(self.node(idx).chain,idx)}
-}
 
-impl History {
-    /// Start receiving one stored item (header and body, as one blob). The
-    /// host that answers the operation's requests decides which item that is.
-    pub fn receive(&self, options: ReceiveOptions) -> (out: Admission)
-        ensures out.fresh_from(self.history_id(), options),
-    {
-        Admission::with_format(self.id(), options.format, options.limits, options.read_size,
-            options.decode_capacity, options.quantum)
-    }
-}
 
-impl History {
-    pub(crate) fn event_metadata(&self, hash: &CommitHash) -> (out: (Author, Vec<CommitHash>))
-        requires self.known(*hash),
-        ensures out.0 == self.event_author(*hash), out.1@ == self.event_parents(*hash),
-    {
-        proof { self.representation(); self.topology.established(); self.topology.metadata_facts(); }
-        let idx = self.topology.by_hash().get(hash).unwrap();
-        let nodes = self.topology.nodes();
-        let node = &nodes[idx.index()];
-        let author = self.topology.chain_authors()[node.chain as usize];
-        let ids = self.topology.parent_ids();
-        let mut parents = Vec::with_capacity(node.parents_len as usize);
-        let mut i = 0usize;
-        while i < node.parents_len as usize
-            invariant i <= node.parents_len, parents.len() == i,
-                nodes@ == self.topology.nodes_view(), ids@ == self.topology.ids_view(),
-                *node == nodes[self.read_state().hashes[*hash]@ as int],
-                node.parents_start + node.parents_len <= ids.len(),
-                forall|j: int| node.parents_start <= j < node.parents_start + node.parents_len ==> ids[j]@ < nodes.len(),
-                forall|j: int| 0 <= j < i ==> parents[j] == self.event_parents(*hash)[j],
-            decreases node.parents_len - i,
-        {
-            parents.push(nodes[ids[node.parents_start + i].index()].hash);
-            i += 1;
-        }
-        assert(parents@ =~= self.event_parents(*hash));
-        (author, parents)
-    }
-}
 
-impl History {
-    pub(crate) fn captured_delivery_heads(&self) -> (out: Vec<CommitHash>)
-        ensures out@.to_set() == self.delivered_heads_set(), out@.no_duplicates(), vstd::std_specs::btree::increasing_seq(out@),
-    { sorted_hashes(self.topology.heads()) }
 
-    /// Select stored working/signed heads or preserve the exact pin, and copy current policy.
-    /// Signed-head selection is a storage statement, not a proof of authentication.
-    pub(crate) fn follow_view(&self, follow: &Follow, permissions: &WritePermissions) -> (out: ViewPoint)
-        ensures self.follow_target(follow, permissions, &out),
-            follow is Signed && self.admission_safe() ==>
-                self.causal_from(out.heads_view()) == self.admitted_hashes(),
-    {
-        let heads = match follow {
-            Follow::Working => self.captured_delivery_heads(),
-            Follow::Signed => sorted_hashes(&self.admitted_heads),
-            Follow::Pinned(heads) => heads.clone(),
-        };
-        let out = ViewPoint::from_parts(heads, permissions.clone());
-        proof {
-            if follow is Signed && self.admission_safe() {
-                self.signed_past_exact(out.heads_view());
-            }
-        }
-        out
-    }
-}
 
-impl History {
-    pub(crate) fn payload_for_correction(&self, hash: &CommitHash) -> (out: PayloadId)
-        requires self.known(*hash),
-        ensures out == self.correction_payload(*hash),
-    {
-        proof { self.representation(); self.topology.metadata_facts(); }
-        let idx = self.topology.by_hash().get(hash).unwrap();
-        self.topology.nodes()[idx.index()].payload
-    }
-}
 
-impl History {
-    // ---- public verified entry points ----
 
-    /// Whether `hash` is authenticated history (not merely a local draft).
-    pub fn is_admitted(&self, hash: &CommitHash) -> (out: bool)
-        ensures out == self.admitted_hashes().contains(*hash),
-    { self.is_admitted_checked(hash) }
 
-    /// Increments when history changes; dependency waiters can retry after it changes.
-    pub fn epoch(&self) -> (out: u64)
-        ensures out == self.epoch_view(),
-    { self.epoch_checked() }
-
-    /// Every parent must be delivered. Parent order and repetitions are part of identity.
-    pub fn begin_commit(&self, author: Author, parents: Vec<CommitHash>) -> (out: Result<CommitBuilder, Error>)
-        ensures match out {
-            Ok(builder) => builder.author_view() == author && builder.parents_view() == parents@ && builder.payload_view().len() == 0
-                && forall|i: int| 0 <= i < parents.len() ==> self.known(parents[i]),
-            Err(e) => self.preparation_error(parents@, e),
-        },
-    { self.begin_commit_checked(author, parents) }
-
-    /// Deliver an unadmitted local commit (see [`CommitBuilder`](crate::CommitBuilder)).
-    /// Duplicate hashes retain the original record and payload ID, even if the
-    /// supplied metadata differs. Missing parents and exhausted counters return
-    /// errors without publishing a node or changing the epoch.
-    pub fn publish_commit(&mut self, prepared: Prepared, payload: PayloadId) -> (out: Result<Delivered, Error>)
-        ensures old(self).admission_safe() && old(self).replay_grounded() ==> final(self).replay_grounded(),
-            final(self).publish_outcome(old(self), &prepared, payload, out),
-            old(self).stored_depths_valid() ==> final(self).stored_depths_valid(),
-            old(self).signatures_valid() ==> final(self).signatures_valid(),
-            old(self).inventory_boundaries_known() ==> final(self).inventory_boundaries_known(),
-            old(self).admission_safe() ==> final(self).admission_safe()
-                && final(self).admitted_hashes() == old(self).admitted_hashes(),
-            old(self).attested_core() ==> final(self).attested_core(),
-            old(self).admission_safe() ==> final(self).receive_progress_from(old(self)),
-            old(self).draft_admission_ready() && final(self).draft_work_bounded() ==>
-                final(self).draft_admission_ready(),
-            out is Err ==> *final(self) == *old(self),
-            final(self).history_id() == old(self).history_id(),
-    { self.publish_commit_checked(prepared, payload) }
-
-    /// Attach `author`'s signature to an unadmitted local commit and admit all
-    /// signed drafts whose certificates become complete. Rejections, including
-    /// exhausted history epochs, leave the history untouched.
-    pub fn sign(&mut self, author: Author, hash: CommitHash, signature: Signature) -> (out: Result<Vec<ItemId>, Error>)
-        requires old(self).draft_admission_ready(),
-        ensures old(self).replay_grounded() ==> final(self).replay_grounded(),
-            final(self).draft_admission_ready(), final(self).receive_progress_from(old(self)),
-            final(self).sign_outcome(old(self), hash, author, signature, out),
-    { self.sign_checked(author, hash, signature) }
-
-    /// Plan an owned, incrementally replayable export relative to the
-    /// destination's acknowledged items.
-    pub fn export(&self, cursor: &ExportCursor) -> (out: ExportPlan)
-        requires self.inventory_keys_valid(), self.replay_grounded(),
-        ensures self.export_delta(cursor, &out), self.export_delta_snapshot(cursor, &out), self.export_plan_ready(&out),
-    { self.export_checked(cursor) }
-
-    /// Build the metadata and member list for one planned item.
-    pub fn export_item(&self, plan: &ExportPlan, index: usize) -> (out: Result<ExportItem, Error>)
-        requires self.export_item_ready(plan, index),
-        ensures self.export_item_outcome(plan, index, out),
-    { self.export_item_checked(plan, index) }
-}
 
 } // verus!
 
