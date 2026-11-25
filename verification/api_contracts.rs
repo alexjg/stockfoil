@@ -21,7 +21,11 @@ use crate::{
     author::Author,
     meta::{BundleMeta, Limits},
     materialize::checkpoint::{Checkpoint, Follow},
-    codec::{Codec, Concatenated, canonical_payloads},
+    body_codec_examples,
+    codec::{
+        Codec, Concatenated, ConcatenatedDecoder, ConcatenatedEncoder, StreamDecoder,
+        StreamEncoder, canonical_payloads,
+    },
     history::commit_builder::CommitBuilder,
     commit_hash::CommitHash,
     document::{DocumentExportError, all_payloads_available, selected_payloads},
@@ -100,6 +104,10 @@ pub(crate) open spec fn verified_bundle(value: &Verified) -> AbstractBundle {
 
 pub(crate) open spec fn offer_bundle(op: &Admission) -> Option<AbstractBundle> {
     spec_refinement::bundle_from_admission(op)
+}
+
+pub(crate) open spec fn admission_header(op: &Admission) -> Option<Seq<u8>> {
+    spec_refinement::admission_header_bytes(op)
 }
 
 pub(crate) open spec fn export_item_bundle(item: &ExportItem) -> AbstractBundle {
@@ -738,6 +746,118 @@ pub(crate) proof fn concatenated_codecs_compatible(
     ensures codec_pair(sender, receiver),
 {
     roundtrip_file::concatenated_pair(sender, receiver);
+}
+
+/// Arbitrary-chunk streaming round-trip (`StreamEncoder` -> `StreamDecoder`)
+/// for any lossless `Codec`, with an explicit termination proof.
+#[verifier::spinoff_prover]
+pub(crate) fn stream_codec_round_trip<C: Codec>(
+    codec: &C,
+    meta: &BundleMeta,
+    members: &[Arc<[u8]>],
+    enc_chunk: usize,
+    in_chunk: usize,
+    out_cap: usize,
+) -> (out: Result<Vec<Arc<[u8]>>, C::Error>)
+    requires codec.lossless(), members.len() == meta.member_count(), enc_chunk > 0, in_chunk > 0, out_cap > 0,
+    ensures out matches Ok(decoded) ==> canonical_payloads(decoded@) == canonical_payloads(members@),
+{
+    body_codec_examples::stream_round_trip(codec, meta, members, enc_chunk, in_chunk, out_cap)
+}
+
+/// `Admission::body_offset` reports the exact byte offset where the encoded
+/// body begins inside the wire item once the header has been parsed.
+pub(crate) fn admission_body_offset(op: &Admission) -> (out: Option<u64>)
+    requires op.coherent(),
+    ensures
+        out == match admission_header(op) {
+            Some(header) => Some(header.len() as u64),
+            None => None,
+        },
+{
+    let out = op.body_offset();
+    proof { spec_refinement::admission_body_offset_facts(op, out); }
+    out
+}
+
+/// Zero-spool encode span contract: for any wire item `file = header + body`
+/// emitted by `ConcatenatedEncoder`, `header.len() + start .. + len` slices the
+/// exact canonical bytes of the most recently completed member directly out of `file`.
+#[verifier::spinoff_prover]
+pub(crate) fn concatenated_encoded_member_span(
+    encoder: &ConcatenatedEncoder,
+    header: &[u8],
+    Ghost(file): Ghost<Seq<u8>>,
+) -> (out: Option<(u64, u64)>)
+    requires
+        encoder.inv(),
+        encoder.completed_members().len() > 0,
+        header.len() + encoder.emitted().len() <= u64::MAX,
+        file == header@ + encoder.emitted(),
+    ensures
+        out is Some,
+        ({
+            let (file_offset, len) = out.unwrap();
+            &&& (file_offset as int) + (len as int) <= file.len()
+            &&& file.subrange(file_offset as int, (file_offset as int) + (len as int))
+                == encoder.completed_members().last()
+        }),
+{
+    let (body_start, len) = encoder.last_member_span().unwrap();
+    let file_offset = (header.len() as u64) + body_start;
+    proof {
+        let s = body_start as int;
+        let l = len as int;
+        assert(file.subrange(file_offset as int, (file_offset as int) + l)
+            =~= encoder.emitted().subrange(s, s + l));
+    }
+    Some((file_offset, len))
+}
+
+/// Zero-spool decode span contract: combining `Admission::body_offset()` with
+/// `ConcatenatedDecoder::last_member_span()` addresses the exact canonical
+/// payload of the most recently decoded member directly inside the wire item `file`.
+#[verifier::spinoff_prover]
+pub(crate) fn concatenated_decoded_member_span(
+    op: &Admission,
+    decoder: &ConcatenatedDecoder,
+    Ghost(file): Ghost<Seq<u8>>,
+) -> (out: Option<(u64, u64)>)
+    requires
+        op.coherent(),
+        decoder.inv(),
+        admission_header(op) is Some,
+        decoder.emitted().0.len() > 0,
+        ({
+            let h = admission_header(op).unwrap();
+            &&& file.len() <= u64::MAX
+            &&& h.len() + decoder.consumed().len() <= file.len()
+            &&& file.subrange(h.len() as int, (h.len() + decoder.consumed().len()) as int)
+                == decoder.consumed()
+        }),
+    ensures
+        out is Some,
+        ({
+            let (file_offset, len) = out.unwrap();
+            &&& (file_offset as int) + (len as int) <= file.len()
+            &&& file.subrange(file_offset as int, (file_offset as int) + (len as int))
+                == decoder.emitted().0.last()
+        }),
+{
+    let raw_offset = op.body_offset();
+    proof { spec_refinement::admission_body_offset_facts(op, raw_offset); }
+    let body_offset = raw_offset.unwrap();
+    let (body_start, len) = decoder.last_member_span().unwrap();
+    let file_offset = body_offset + body_start;
+    proof {
+        let h_len = admission_header(op).unwrap().len() as int;
+        let s = body_start as int;
+        let l = len as int;
+        assert(file_offset as int == h_len + s);
+        assert(file.subrange(h_len + s, h_len + s + l)
+            =~= decoder.consumed().subrange(s, s + l));
+    }
+    Some((file_offset, len))
 }
 
 pub(crate) open spec fn receipt_matches_export(receipt: Receipt, item: &ExportItem) -> bool {

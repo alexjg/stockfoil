@@ -181,6 +181,8 @@ Each chapter in [`spec.rs`](spec.rs) pairs 1-to-1 with the same chapter in
 - **Read in `api_contracts.rs`:** `retained_replay_order`, `capture_export`,
   `acknowledge_export_slot`, `persist_and_restore_cursor`,
   `assemble_document_export`, `concatenated_codecs_compatible`,
+  `stream_codec_round_trip`, `admission_body_offset`,
+  `concatenated_encoded_member_span`, `concatenated_decoded_member_span`,
   `receive_complete_export`, `export_then_receive`, `deliver_export_delta`,
   `installed_delta_covers_snapshot`.
 - **Not proved in Verus:** Subduction network liveness or disk durability prior
@@ -214,7 +216,7 @@ Each chapter in [`spec.rs`](spec.rs) pairs 1-to-1 with the same chapter in
 | `Ledger::new`, `author_of`, `parents`, `view`, `ancestry`, `set_permissions` | `ledger/mod.rs` | `new_ledger`, `observe_commit`, `signed_view`, `query_ancestry` | Builder/iterator helpers (`with_limits`, `with_max_parked`, `heads`, `drafts`) in `ledger/mod.rs` |
 | `Ledger::begin_receive`, `begin_receive_with`, `Admission`, `Ledger::admit` | `ledger/mod.rs`, `admission/mod.rs`, `admission/verify/verifier_stream.rs`, `ledger/admit.rs` | `start_receive`, `verify_item`, `check_placement`, `offer_to_ledger` | 1-line `Ledger::admit` -> `admit_checked` forwarder in `ledger/mod.rs` |
 | `Ledger::commit`, `sign_drafts`, `attach_signature`, `export`, `export_item` | `ledger/mod.rs`, `ledger/sign.rs` | `publish_local_commit`, `sign_local`, `capture_export`, `deliver_export_delta` | 5-line `Unstaged` wrapper & `public_export_error` projection in `ledger/mod.rs` |
-| `Codec`, `StreamEncoder`, `StreamDecoder`, `Concatenated`, `ConcatenatedEncoder`, `ConcatenatedDecoder`, `BlockEncoder`, `BlockDecoder`, `BufferedEncoder`, `BufferedDecoder` | `codec.rs` | `codec_pair`, `concatenated_codecs_compatible`, `stream_round_trip` | Re-export in `lib.rs` |
+| `Codec`, `StreamEncoder`, `StreamDecoder`, `Concatenated`, `ConcatenatedEncoder`, `ConcatenatedDecoder`, `BlockEncoder`, `BlockDecoder`, `BufferedEncoder`, `BufferedDecoder` | `codec.rs` | `codec_pair`, `concatenated_codecs_compatible`, `stream_codec_round_trip`, `admission_body_offset`, `concatenated_encoded_member_span`, `concatenated_decoded_member_span` | Re-export in `lib.rs` |
 | `Document::new`, `commit`, `sign_drafts`, `attach_signature`, `receive`, `export`, `export_item`, `Export` | `document/mod.rs`, `document/receive.rs`, `document/stage.rs` | `new_document`, `commit_in_document`, `sign_document_drafts`, `receive_into_document`, `assemble_document_export`, `export_then_receive` | Thin method forwarders & `Error::Codec(e.to_string())` formatting in `document/mod.rs` |
 | `Materialization`, `Batch`, `Event`, `Checkpoint`, `ViewPoint` | `materialize/{core, batch, checkpoint, view}.rs`, `materialize/steps/*.rs` | `persist_and_restore_checkpoint`, `update_materialization` | `Applied::reject` String conversion in `materialize/feedback.rs`, `Checkpoint::rejected` iterator in `materialize/checkpoint.rs` |
 | `Replica<C, M>` (`new`, `commit`, `change`, `sign_drafts`, `receive`, `set_permissions`, `update`, `export`, `checkout`) | `replica.rs` + `Document` + `Materialization` | Composes `Document` contracts + `update_materialization` | 1-line `Ghost(budget)` forwarders (`receive`, `sign_drafts`, `change`) and constructors (`new`, `rebuild`, `checkout`, `export`) in `replica.rs` |

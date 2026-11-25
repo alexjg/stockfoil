@@ -161,6 +161,20 @@ pub(crate) closed spec fn bundle_from_admission(op: &Admission) -> Option<Abstra
     }
 }
 
+pub(crate) closed spec fn admission_header_bytes(op: &Admission) -> Option<Seq<u8>> {
+    op.driver_view().session_view().header_bytes()
+}
+
+pub(crate) proof fn admission_body_offset_facts(op: &Admission, out: Option<u64>)
+    requires op.body_offset_matches(out),
+    ensures out == match admission_header_bytes(op) {
+        Some(header) => Some(header.len() as u64),
+        None => None,
+    },
+{
+    op.body_offset_facts(out);
+}
+
 pub(crate) open spec fn entry_model(entry: Entry<ItemId>) -> AbstractParkedEntry {
     AbstractParkedEntry {
         item_id: abstract_item_id(entry.op.driver_view().session_view().metadata().unwrap().id),

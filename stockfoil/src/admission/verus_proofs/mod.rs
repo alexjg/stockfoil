@@ -126,6 +126,14 @@ impl Admission {
         }
     }
 
+    pub(crate) proof fn body_offset_facts(&self, out: Option<u64>)
+        requires self.body_offset_matches(out),
+        ensures out == match self.driver_view().session_view().header_bytes() {
+            Some(h) => Some(h.len() as u64),
+            None => None,
+        },
+    {}
+
     pub open(super) spec fn members_match(&self, out: Option<&[CommitHash]>) -> bool {
         (out is Some) == (self.driver.session_view().verified_view() is Some)
             && (out is Some ==> out.unwrap()@ == self.driver.session_view().verified_view().unwrap().hashes.contents()
